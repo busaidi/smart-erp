@@ -3,8 +3,10 @@ use laravel::model::create;
 
 use crate::models::User;
 
+mod demo_admin;
 mod oman_chart_of_accounts;
 
+pub use demo_admin::demo_admin;
 pub use oman_chart_of_accounts::oman_chart_of_accounts;
 
 /// Seed the application's database.
