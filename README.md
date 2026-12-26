@@ -30,6 +30,8 @@ A push to `main` publishes [Smart ERP](https://erp.omanskylight.com) after the [
 
 GitHub builds the Linux binary and web assets. Only the deploy job uses the `production` environment, restricted to the `main` branch. Its SSH key can invoke only the installed [deployment helper](ops/deploy.py). Changes to the helper require a separate administrator review and installation on the server.
 
+After installing a new helper, record the first field of `sha256sum /usr/local/sbin/smart-erp-deploy` in the GitHub `production` environment variable `ERP_DEPLOY_HELPER_SHA256`. CI compares this recorded digest with the helper in the exact commit before opening SSH. Ordinary application pushes need no manual step. After activation, CI checks the public health and login pages and verifies that a guest visiting `/two-factor-challenge` is redirected to `/login`.
+
 Each deployment backs up PostgreSQL, checks the dump catalog, stops the web and queue services, runs pending migrations without reseeding, switches the release and restarts the web and queue services. Secrets and uploaded files stay outside the release. The server retains ten deployment backups and five managed releases, plus the initial installation. These backups are on the same server.
 
 **Before publishing migration 000023**, have the server administrator install the updated helper. It stops both services before migration and leaves them stopped if migration, startup or local health checks fail. Fix the cause and deploy a compatible revision. The previous binary depends on retired authentication tables. Keep the database backup and its application key secure. A failed external check after successful activation requires investigation.

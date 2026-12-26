@@ -160,6 +160,18 @@ jobs:
             - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with:
                   name: smart-erp-${{ github.sha }}
+            - name: Check the release against the installed deployment helper
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  INSTALLED_SHA256: ${{ vars.ERP_DEPLOY_HELPER_SHA256 }}
+              run: |
+                  set -euo pipefail
+                  required=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+                      "repos/$GITHUB_REPOSITORY/contents/ops/deploy.py?ref=$GITHUB_SHA" | sha256sum)
+                  if [[ "${required%% *}" != "$INSTALLED_SHA256" ]]; then
+                      echo "::error::Review and install ops/deploy.py on the server, then update ERP_DEPLOY_HELPER_SHA256 in production."
+                      exit 1
+                  fi
             - name: Deploy only the current main revision
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -187,4 +199,7 @@ jobs:
                   for path in up login; do
                       test "$(curl --retry 3 -sS -o /dev/null -w '%{http_code}' --max-time 15 "https://erp.omanskylight.com/$path")" = 200
                   done
+                  challenge=$(curl --retry 3 -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 \
+                      https://erp.omanskylight.com/two-factor-challenge)
+                  test "$challenge" = "302 https://erp.omanskylight.com/login"
                   echo "Deployed $GITHUB_SHA to https://erp.omanskylight.com" >> "$GITHUB_STEP_SUMMARY"
