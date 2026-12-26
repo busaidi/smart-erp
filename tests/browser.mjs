@@ -434,7 +434,7 @@ try {
         tab.on('dialog', (d) => d.accept());
         await tab.goto('/register');
         const pw = randomUUID(),
-            email = `${role}@example.test`;
+            email = `staff-${role}@example.test`;
         for (const [key, value] of Object.entries({
             name: `QA ${role}`,
             email,
