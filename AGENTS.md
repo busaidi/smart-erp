@@ -36,17 +36,19 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 
 ## Skills
 
-Load the relevant skill under `.agents/skills/` when working on these areas:
+Use this repository as the workspace root in Codex Cloud and locally. Read the linked `SKILL.md` for each relevant area, even if the skill is absent from the session's skill list. Run commands from the repository root and resolve Markdown links relative to their file.
+
+Keep project skills and their supporting files under `.agents/skills/`. Link new skills here and run `python3 -B -X utf8 .agents/skills/erp-docs-and-plans/scripts/check_docs.py` to verify the index.
 
 - [erp-ui-design](.agents/skills/erp-ui-design/SKILL.md) — Apply the Smart ERP theme whenever creating, editing or reviewing a page, form or UI component. Match the dashboard width and margins using the shared page container.
 - [erp-operating-policies](.agents/skills/erp-operating-policies/SKILL.md) — When valid business workflows differ by customer, make the choice configurable per company. Preserve existing defaults, enforce constraints on the server and protect approved history. See the [architecture decision](docs/architecture/operating-policies.md).
 - [erp-docs-and-plans](.agents/skills/erp-docs-and-plans/SKILL.md) — Maintain the [project documentation](docs/README.md) and verification evidence. Use the [unified ERP roadmap](docs/plans/ERP_ROADMAP.md) for all module tasks and `docs/architecture/` for durable decisions.
-- `writing-laravel-rust-apps` — Locating version-matched framework docs, application structure, resource handlers, action functions, and Rust style.
-- `database-and-models` — Models, typed queries, relationships, forward-only migrations, schema builder, and factories.
-- `validation-and-input` — Typed request bodies (`Valid<T>`), query structs (`Query<T>`), authorization hooks, and custom rules.
-- `auth-and-authorization` — Session/request authentication, auth pages, `#[policy]` structs, and permission checks.
-- `queues-and-workflows` — Queued jobs, durable workflows, events, listeners, and scheduled tasks.
-- `ai-sdk` — AI agents, tools, structured output, streaming chat, conversations, embeddings, media generation, classification, and AI fakes.
-- `testing-laravel-rust-apps` — Writing feature tests, database/factory/seeder setup, faking subsystems, and testing jobs and scheduled code directly.
-- `inertia-frontend` — Building Inertia v3 + React + TypeScript pages, forms, shared props, and Vite Plus assets.
-- `upgrading-laravel-rust` — Upgrading `laravel-rust` to the latest release and applying applicable changes from the bundled `docs/upgrade.md`.
+- [writing-laravel-rust-apps](.agents/skills/writing-laravel-rust-apps/SKILL.md) — Locating version-matched framework docs, application structure, resource handlers, action functions, and Rust style.
+- [database-and-models](.agents/skills/database-and-models/SKILL.md) — Models, typed queries, relationships, forward-only migrations, schema builder, and factories.
+- [validation-and-input](.agents/skills/validation-and-input/SKILL.md) — Typed request bodies (`Valid<T>`), query structs (`Query<T>`), authorization hooks, and custom rules.
+- [auth-and-authorization](.agents/skills/auth-and-authorization/SKILL.md) — Session/request authentication, auth pages, `#[policy]` structs, and permission checks.
+- [queues-and-workflows](.agents/skills/queues-and-workflows/SKILL.md) — Queued jobs, durable workflows, events, listeners, and scheduled tasks.
+- [ai-sdk](.agents/skills/ai-sdk/SKILL.md) — AI agents, tools, structured output, streaming chat, conversations, embeddings, media generation, classification, and AI fakes.
+- [testing-laravel-rust-apps](.agents/skills/testing-laravel-rust-apps/SKILL.md) — Writing feature tests, database/factory/seeder setup, faking subsystems, and testing jobs and scheduled code directly.
+- [inertia-frontend](.agents/skills/inertia-frontend/SKILL.md) — Building Inertia v3 + React + TypeScript pages, forms, shared props, and Vite Plus assets.
+- [upgrading-laravel-rust](.agents/skills/upgrading-laravel-rust/SKILL.md) — Upgrading `laravel-rust` to the latest release and applying applicable changes from the bundled `docs/upgrade.md`.

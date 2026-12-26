@@ -1,4 +1,4 @@
-"""Check local inline links and the ERP documentation index without editing files."""
+"""Check local inline links and the ERP documentation and skill indexes."""
 from functools import cache
 from pathlib import Path
 import re
@@ -47,11 +47,13 @@ def check(app: Path) -> int:
     docs = app / "docs"
     index = docs / "README.md"
     pages = set(docs.rglob("*.md"))
-    skills = set((app / ".agents" / "skills").glob("erp-*/SKILL.md"))
+    agents = app / "AGENTS.md"
+    skills = set((app / ".agents" / "skills").glob("*/SKILL.md"))
+    listed_skills = set()
     linked = set()
     errors = []
     count = 0
-    for page in sorted(pages | skills | {index, app / "AGENTS.md", app / "README.md"}):
+    for page in sorted(pages | skills | {index, agents, app / "README.md"}):
         name = page.relative_to(app)
         if not page.is_file():
             errors.append(f"Missing {name}")
@@ -82,6 +84,8 @@ def check(app: Path) -> int:
                     continue
                 if page == index and url.path:
                     linked.add(target)
+                if page == agents and target in skills:
+                    listed_skills.add(target)
                 count += 1
                 if not target.is_relative_to(app) or not target.exists():
                     errors.append(f"{name}:{number} -> {raw}")
@@ -92,7 +96,9 @@ def check(app: Path) -> int:
             print(f"{name}: {done}/{total} checked, {total - done - deferred} open, {deferred} deferred")
     for page in sorted((pages - {index}) - linked):
         errors.append(f"Missing from docs/README.md: {page.relative_to(app)}")
-    print(f"{len(pages)} documentation files, {count} local links, {len(errors)} errors")
+    for skill in sorted(skills - listed_skills):
+        errors.append(f"Missing from AGENTS.md: {skill.relative_to(app)}")
+    print(f"{len(pages)} documentation files, {len(skills)} skills, {count} local links, {len(errors)} errors")
     for error in errors:
         print(error, file=sys.stderr)
     return int(bool(errors))

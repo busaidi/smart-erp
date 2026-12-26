@@ -15,11 +15,9 @@ description: "استخدمها لتصميم واجهات Smart ERP ومراجع�
 
 ## الأسلوب البصري
 
-راجع [الصفحة الرئيسية](../../../resources/js/pages/Landing.tsx) و[التخطيط المشترك](../../../resources/js/layouts/PublicLayout.tsx) في هذا المستودع. إن توفّر `../starter-preview/resources/` بجانب المشروع فاستعن به أيضًا. عند غيابه تكفي المراجع المحلية.
-
-- **الأسلوب** — راجع الصفحة الرئيسية أو `js/pages/Welcome.tsx` في المرجع الإضافي لتوزيع المساحات، وتدرّج النصوص، والحدود الدقيقة والظلال الخفيفة.
-- **التقنيات** — استخدم React وTailwind CSS، واستلهم من `js/welcome/artwork.tsx` عند توفره طريقة بناء رسوم SVG والتفاعل بالحركة عند الحاجة.
-- **الألوان والخطوط** — خذ الدرجات المحايدة الدافئة من الصفحة والخطوط من `css/app.css`. استخدم [متغيّرات Smart ERP](../../../resources/css/app.css) مثل `canvas` و`surface` و`ink` و`muted` و`line` في الفاتح والداكن، وInstrument Sans مع Cairo للعربية.
+- **الأسلوب** — اتبع [الصفحة الرئيسية](../../../resources/js/pages/Landing.tsx) و[التخطيط المشترك](../../../resources/js/layouts/PublicLayout.tsx) في توزيع المساحات وتدرّج النصوص والحدود الدقيقة والظلال الخفيفة.
+- **التقنيات** — استخدم React وTailwind CSS. اتبع نمط [أيقونات المشروع](../../../resources/js/components/Icons.tsx) لبناء رسوم SVG وأضف الحركة عند الحاجة.
+- **الألوان والخطوط** — خذ الدرجات المحايدة الدافئة والخطوط من [ملف الثيم](../../../resources/css/app.css). استخدم متغيّرات `canvas` و`surface` و`ink` و`muted` و`line` في الفاتح والداكن، وInstrument Sans مع Cairo للعربية.
 
 ## التحقق قبل التسليم
 

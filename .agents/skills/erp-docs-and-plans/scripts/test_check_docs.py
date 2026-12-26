@@ -10,10 +10,14 @@ from check_docs import check
 
 
 class CheckDocsTests(TestCase):
-    def audit(self, plan, fragment=""):
+    def audit(self, plan, fragment="", *, agents="", skill=None):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "AGENTS.md").touch()
+            (root / "AGENTS.md").write_text(agents, encoding="utf8")
+            if skill is not None:
+                folder = root / ".agents" / "skills" / "example"
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text(skill, encoding="utf8")
             (root / "README.md").touch()
             docs = root / "docs"
             (docs / "plans").mkdir(parents=True)
@@ -23,6 +27,19 @@ class CheckDocsTests(TestCase):
             with redirect_stdout(output), redirect_stderr(output):
                 result = check(root)
             return result, output.getvalue()
+
+    def test_skill_requires_a_direct_link_from_agents(self):
+        result, output = self.audit("", agents="Use `example`", skill="# Example")
+        self.assertEqual(result, 1)
+        self.assertIn("Missing from AGENTS.md", output)
+
+    def test_skill_links_must_resolve_in_the_repository(self):
+        agents = "[Example](.agents/skills/example/SKILL.md)"
+        result, output = self.audit("", agents=agents, skill="[Local](../../../README.md)")
+        self.assertEqual(result, 0, output)
+        result, output = self.audit("", agents=agents, skill="[Outside](../../../../other/README.md)")
+        self.assertEqual(result, 1)
+        self.assertIn("SKILL.md:1 -> ../../../../other/README.md", output)
 
     def test_arabic_heading_and_explicit_anchor(self):
         plan = '## حالة الخطة\n<a id="policies"></a>\n[Go](#policies)'

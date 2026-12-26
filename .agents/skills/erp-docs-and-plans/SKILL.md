@@ -31,6 +31,8 @@ description: "Maintain or review ERP documentation, plans, decisions and progres
 
 ## فحص الروابط
 
+عند إضافة مهارة، احفظها مع ملفاتها المساعدة في `.agents/skills/` وأضف رابطًا مباشرًا لملفها `SKILL.md` في [فهرس المهارات](../../../AGENTS.md#skills). يتحقق الفاحص من إدراج كل مهارة ومن بقاء مراجعها المحلية داخل المستودع.
+
 من جذر `smart-erp` شغّل:
 
 ```sh
