@@ -48,6 +48,12 @@ pub const MODULES: &[&str] = &[
     "accounting",
     "employees",
     "reports",
+    "pos",
+    "crm",
+    "assets",
+    "projects",
+    "manufacturing",
+    "currencies",
 ];
 pub const ACTIONS: &[&str] = &["view", "create", "update", "delete", "approve"];
 
@@ -70,6 +76,13 @@ pub fn available_permissions() -> BTreeSet<String> {
     }
     for &module in MODULES {
         for &action in ACTIONS {
+            if matches!(
+                module,
+                "pos" | "crm" | "assets" | "projects" | "manufacturing" | "currencies"
+            ) && (action == "delete" || (module == "currencies" && action == "update"))
+            {
+                continue;
+            }
             if module == "reports" && action != "view" {
                 continue;
             }

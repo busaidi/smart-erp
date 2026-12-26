@@ -290,10 +290,10 @@ export default function SalesIndex({ orders }: Props) {
                                     </button>
                                 </div>
                             ) : (
-                                <div className={`${cardClass} mt-5 overflow-hidden`}>
+                                <div className="mt-5 lg:overflow-hidden lg:rounded-lg lg:border lg:border-line lg:bg-surface lg:shadow-panel">
                                     <div className="overflow-x-auto">
-                                        <table className="w-full min-w-[960px] border-collapse">
-                                            <thead className="bg-canvas">
+                                        <table className="w-full border-collapse max-lg:block lg:min-w-[960px]">
+                                            <thead className="bg-canvas max-lg:sr-only">
                                                 <tr className="border-b border-divider">
                                                     <th className={thClass}>{t.colOrder}</th>
                                                     <th className={thClass}>{t.colCustomer}</th>
@@ -303,13 +303,13 @@ export default function SalesIndex({ orders }: Props) {
                                                     <th className={thEndClass}>{t.colActions}</th>
                                                 </tr>
                                             </thead>
-                                            <tbody>
+                                            <tbody className="max-lg:grid max-lg:gap-4">
                                                 {filtered.map((order) => (
                                                     <tr
                                                         key={order.id}
-                                                        className="border-b border-divider transition last:border-0 hover:bg-canvas/70"
+                                                        className="wrap-anywhere transition max-lg:grid max-lg:grid-cols-[1fr_auto] max-lg:items-start max-lg:gap-3 max-lg:rounded-lg max-lg:border max-lg:border-line max-lg:bg-surface max-lg:p-4 max-lg:[&>td]:p-0 lg:border-b lg:border-divider lg:last:border-0 lg:hover:bg-canvas/70"
                                                     >
-                                                        <td className={tdClass}>
+                                                        <td className={`${tdClass} max-lg:min-w-0`}>
                                                             <Link
                                                                 href={`/sales/${order.id}`}
                                                                 className="font-semibold text-ink transition hover:text-ink"
@@ -320,7 +320,9 @@ export default function SalesIndex({ orders }: Props) {
                                                                 {formatDate(order.order_date, locale)}
                                                             </p>
                                                         </td>
-                                                        <td className={tdClass}>
+                                                        <td
+                                                            className={`${tdClass} max-lg:col-span-2 max-lg:row-start-2`}
+                                                        >
                                                             <p className="font-medium text-ink">
                                                                 {order.entity?.name ?? t.noCustomer}
                                                             </p>
@@ -334,7 +336,9 @@ export default function SalesIndex({ orders }: Props) {
                                                                 )}
                                                             </p>
                                                         </td>
-                                                        <td className={tdClass}>
+                                                        <td
+                                                            className={`${tdClass} max-lg:col-start-2 max-lg:row-start-1 max-lg:justify-self-end`}
+                                                        >
                                                             <span
                                                                 className={`${badgeClass} ${
                                                                     statusTone[order.status] ?? 'bg-soft text-body'
@@ -343,7 +347,9 @@ export default function SalesIndex({ orders }: Props) {
                                                                 {kindLabel(salesStatusLabels, locale, order.status)}
                                                             </span>
                                                         </td>
-                                                        <td className={tdClass}>
+                                                        <td
+                                                            className={`${tdClass} max-lg:col-span-2 max-lg:flex max-lg:items-center max-lg:gap-3`}
+                                                        >
                                                             <span className="font-semibold text-ink">
                                                                 <span dir="ltr">
                                                                     {formatNumber(order.items_count, locale)}
@@ -360,9 +366,16 @@ export default function SalesIndex({ orders }: Props) {
                                                             )}
                                                         </td>
                                                         <td className={`${tdClass} font-semibold text-ink`}>
-                                                            <span dir="ltr">{formatAmount(order.total, locale)}</span>
+                                                            <span className="block text-xs font-medium text-muted lg:hidden">
+                                                                {t.colTotal} · OMR
+                                                            </span>
+                                                            <span dir="ltr" className="max-lg:text-lg">
+                                                                {formatAmount(order.total, locale)}
+                                                            </span>
                                                         </td>
-                                                        <td className={tdClass}>
+                                                        <td
+                                                            className={`${tdClass} max-lg:col-start-2 max-lg:justify-self-end`}
+                                                        >
                                                             <div className="flex items-center justify-end gap-2">
                                                                 <Link
                                                                     href={`/sales/${order.id}`}
@@ -382,8 +395,7 @@ export default function SalesIndex({ orders }: Props) {
                                                                         <PencilIcon className="h-4 w-4" />
                                                                     </Link>
                                                                 )}
-                                                                {(order.status === 'draft' ||
-                                                                    order.status === 'cancelled') && (
+                                                                {order.can_delete && (
                                                                     <DeleteButton
                                                                         action={`/sales/${order.id}`}
                                                                         label={t.delete}

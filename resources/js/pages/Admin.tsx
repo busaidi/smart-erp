@@ -24,7 +24,21 @@ type Props = {
     more: boolean;
     more_events: boolean;
 };
-const modules = ['entities', 'sales', 'purchases', 'inventory', 'accounting', 'employees', 'reports'];
+const modules = [
+    'entities',
+    'sales',
+    'purchases',
+    'inventory',
+    'accounting',
+    'employees',
+    'reports',
+    'pos',
+    'crm',
+    'assets',
+    'projects',
+    'manufacturing',
+    'currencies',
+];
 const actions = [
     'view',
     'create',
@@ -73,8 +87,36 @@ export default function Admin({
     const [query, setQuery] = useState(search);
     const { errors, auth } = usePage<SharedProps>().props;
     const names = ar
-        ? ['الجهات', 'المبيعات', 'المشتريات', 'المخزون', 'المحاسبة', 'الموظفون', 'التقارير الشاملة']
-        : ['Entities', 'Sales', 'Purchases', 'Inventory', 'Accounting', 'Employees', 'Combined reports'];
+        ? [
+              'الجهات',
+              'المبيعات',
+              'المشتريات',
+              'المخزون',
+              'المحاسبة',
+              'الموظفون',
+              'التقارير الشاملة',
+              'نقاط البيع',
+              'إدارة الفرص',
+              'الأصول الثابتة',
+              'المشاريع',
+              'التصنيع',
+              'العملات',
+          ]
+        : [
+              'Entities',
+              'Sales',
+              'Purchases',
+              'Inventory',
+              'Accounting',
+              'Employees',
+              'Combined reports',
+              'Point of sale',
+              'CRM',
+              'Fixed assets',
+              'Projects',
+              'Manufacturing',
+              'Currencies',
+          ];
     const verbs = ar
         ? [
               'عرض',

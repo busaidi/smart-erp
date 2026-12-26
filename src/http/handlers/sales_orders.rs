@@ -50,9 +50,14 @@ pub struct UpdateOrder {
 struct OrderSummary {
     #[serde(flatten)]
     order: SalesOrder,
+    can_delete: bool,
     items_count: usize,
     total_quantity: i64,
     total: Decimal,
+}
+
+fn deletable(order: &SalesOrder, has_quote: bool) -> bool {
+    !order.was_approved && matches!(order.status.as_str(), "draft" | "cancelled") && !has_quote
 }
 
 async fn customer_entities() -> laravel::Result<Vec<Entity>> {
@@ -92,12 +97,19 @@ pub async fn index() -> laravel::Result<Page> {
         entry.2 += totals.get(&item.id).cloned().unwrap_or_else(|| item.total());
     }
 
+    let quoted: std::collections::HashSet<u64> =
+        laravel::db::query!("SELECT DISTINCT sale_id FROM order_proposals WHERE sale_id IS NOT NULL")
+            .select_as::<u64>()
+            .await?
+            .into_iter()
+            .collect();
     let orders: Vec<OrderSummary> = orders
         .into_iter()
         .map(|order| {
             let (items_count, total_quantity, total) = stats.remove(&order.id).unwrap_or((0, 0, Decimal::from(0)));
 
             OrderSummary {
+                can_delete: deletable(&order, quoted.contains(&order.id)),
                 order,
                 items_count,
                 total_quantity,
@@ -170,6 +182,15 @@ pub async fn show(order: SalesOrder) -> laravel::Result<Page> {
     let total=laravel::db::query!("SELECT coalesce(sum(coalesce((spec->>'total')::numeric,quantity*unit_price)),0) FROM sales_order_items WHERE sales_order_id={id}").scalar::<Decimal>().await?.unwrap_or_default();
     let warehouses = super::stock::warehouses().await?;
     let billing = super::billing::summary("sale", order.id, order.entity_id).await?;
+    let can_delete = deletable(
+        &order,
+        billing["offers"]["proposals"]
+            .as_array()
+            .is_none_or(|quotes| !quotes.is_empty()),
+    );
+    let can_cancel = matches!(order.status.as_str(), "draft" | "confirmed")
+        && items.iter().all(|line| line.delivered == 0)
+        && billing["documents"].as_array().is_some_and(Vec::is_empty);
     let choice = |item: &InventoryItem| serde_json::json!({"id":item.id,"name":item.name,"sku":item.sku,"tracking":item.tracking});
     let inventory: Vec<_> = inventory.iter().map(choice).collect();
     let items: Vec<_> = items
@@ -184,7 +205,7 @@ pub async fn show(order: SalesOrder) -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Apps/Sales/Show",
-        props! { order, items, inventory, total,warehouses,billing },
+        props! { order, items, inventory, total,warehouses,billing,can_delete,can_cancel },
     ))
 }
 
@@ -247,13 +268,11 @@ pub async fn destroy(order: SalesOrder) -> laravel::Result<Redirect> {
     laravel::db::transaction(async |_| {
         let order = lock_order(order.id).await?;
         let id = order.id;
-        if order.was_approved
-            || !matches!(order.status.as_str(), "draft" | "cancelled")
-            || laravel::db::query!("SELECT id FROM order_proposals WHERE sale_id={id} LIMIT 1")
-                .scalar::<u64>()
-                .await?
-                .is_some()
-        {
+        let has_quote = laravel::db::query!("SELECT id FROM order_proposals WHERE sale_id={id} LIMIT 1")
+            .scalar::<u64>()
+            .await?
+            .is_some();
+        if !deletable(&order, has_quote) {
             invalid!(order => lang::get!("Only draft or cancelled sales orders can be deleted."));
         }
 

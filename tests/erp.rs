@@ -52,6 +52,12 @@ async fn dashboard_shows_the_app_launcher_with_live_counts(app: Application) -> 
         .equals(
             "stats",
             json!({
+                "pos_shifts": 0,
+                "opportunities": 0,
+                "fixed_assets": 0,
+                "projects": 0,
+                "production_orders": 0,
+                "exchange_rates": 0,
                 "entities": 0,
                 "inventory_items": 0,
                 "accounts": 0,
@@ -97,6 +103,12 @@ async fn dashboard_shows_the_app_launcher_with_live_counts(app: Application) -> 
         .equals(
             "stats",
             json!({
+                "pos_shifts": 0,
+                "opportunities": 0,
+                "fixed_assets": 0,
+                "projects": 0,
+                "production_orders": 0,
+                "exchange_rates": 0,
                 "entities": 1,
                 "inventory_items": 1,
                 "accounts": 1,

@@ -55,6 +55,17 @@ async fn proposals_keep_original_lines_and_apply_selected_bid(app: Application) 
         .form([("kind", "quote"), ("reference", "Quote A")])
         .await
         .assert_redirect_to(&page);
+    app.get(&page)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("can_delete", false)
+        .equals("can_cancel", true);
+    app.get("/sales")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("orders.0.can_delete", false);
     let quote = db::query!("SELECT id FROM order_proposals WHERE sale_id={sid}")
         .scalar::<u64>()
         .await?
@@ -294,6 +305,12 @@ async fn advance_invoice_split_delivery_and_separate_returns(app: Application) -
             .await
             .assert_invalid(&["status"]);
         if q == "6" {
+            app.get(&page)
+                .acting_as(&user)
+                .await
+                .assert_inertia()
+                .equals("can_cancel", false)
+                .equals("can_delete", false);
             app.get(format!("/inventory/{}", item.id))
                 .acting_as(&user)
                 .await

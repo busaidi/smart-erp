@@ -32,6 +32,12 @@ pub enum Module {
     Sales,
     Purchases,
     Reports,
+    Pos,
+    Crm,
+    Assets,
+    Projects,
+    Manufacturing,
+    Currencies,
 }
 
 impl Module {
@@ -44,6 +50,12 @@ impl Module {
             Employees => "employees",
             Sales => "sales",
             Purchases => "purchases",
+            Pos => "pos",
+            Crm => "crm",
+            Assets => "assets",
+            Projects => "projects",
+            Manufacturing => "manufacturing",
+            Currencies => "currencies",
             Reports => "reports",
         }
     }

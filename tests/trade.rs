@@ -253,6 +253,7 @@ async fn users_can_manage_sales_orders_and_fulfill_them(app: Application) -> lar
         .equals("orders.0.id", order.id)
         .equals("orders.0.order_number", "SO-0001")
         .equals("orders.0.status", "draft")
+        .equals("orders.0.can_delete", true)
         .equals("orders.0.items_count", 2)
         .equals("orders.0.total_quantity", 7)
         .equals("orders.0.total", "144.000")
@@ -432,6 +433,12 @@ async fn users_can_manage_sales_orders_and_fulfill_them(app: Application) -> lar
     )
     .await;
 
+    app.get(format!("/sales/{}", empty_order.id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("can_cancel", false)
+        .equals("can_delete", true);
     app.delete(format!("/sales/{}", empty_order.id))
         .acting_as(&user)
         .await
@@ -1439,6 +1446,12 @@ async fn reports_aggregate_business_data(app: Application) -> laravel::Result<()
         .equals(
             "stats",
             json!({
+                "pos_shifts": 0,
+                "opportunities": 0,
+                "fixed_assets": 0,
+                "projects": 0,
+                "production_orders": 0,
+                "exchange_rates": 0,
                 "entities": 3,
                 "inventory_items": 3,
                 "accounts": 2,

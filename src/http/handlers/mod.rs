@@ -16,6 +16,7 @@ pub mod home;
 pub mod inventory;
 pub mod inventory_movements;
 pub mod locales;
+pub mod operations;
 pub mod order_lines;
 pub mod payroll;
 pub mod posting;

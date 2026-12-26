@@ -1,3 +1,4 @@
+import { checkOperations } from './operations.mjs';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
@@ -78,6 +79,8 @@ try {
     await page.waitForURL('**/dashboard');
     await page.locator('a[href="/admin"]').first().waitFor();
     console.log('Signed in with the seeded administrator');
+    await checkOperations(page);
+    await visit('/dashboard');
     const profileButton = page.locator('header button[aria-expanded]').filter({ hasText: 'Admin' });
     await profileButton.click();
     await page.keyboard.press('Escape');
@@ -136,7 +139,7 @@ try {
     await text('460.125');
     console.log('Contract, attendance, payroll, personal payslip verified');
     await visit('/entities/create');
-    await fill({ name: 'QA Customer', code: 'QA-01' });
+    await fill({ name: 'QA Customer', code: 'QA-01', email: 'sales.purchasing.department@examplecompany.test' });
     await field('kind').selectOption('both');
     await submit('name');
     await text('QA Customer');
@@ -154,6 +157,12 @@ try {
         let dashboard;
         for (const path of [
             '/dashboard',
+            '/pos',
+            '/crm',
+            '/assets',
+            '/projects',
+            '/manufacturing',
+            '/currencies',
             '/',
             '/profile',
             '/admin/settings',
@@ -205,6 +214,7 @@ try {
     await invoice.locator('input[name="quantity"]').fill('2');
     await invoice.locator('button').last().click();
     await invoice.waitFor({ state: 'detached' });
+    assert.equal(await page.getByRole('button', { name: 'إلغاء الطلب', exact: true }).count(), 0);
     await click('تنفيذ الطلب');
     await text('المنفّذ 2');
     await visit('/purchases/create');
@@ -681,6 +691,11 @@ try {
             await checkBrand();
             await page.locator('h1').first().waitFor();
             await capture(`${dir}-${width}${path}`);
+            if (width === 390 && (path === '/sales' || path === '/sales/1')) {
+                const table = page.locator('main table').last();
+                await table.waitFor();
+                assert.ok(await table.evaluate((el) => el.scrollWidth <= el.parentElement.clientWidth), path);
+            }
             const state = await page.evaluate(() => [
                 document.documentElement.scrollWidth,
                 document.documentElement.dir,

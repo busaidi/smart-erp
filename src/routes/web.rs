@@ -45,6 +45,58 @@ pub fn routes(route: &mut Router) {
     });
 
     route.middleware(Authenticate).group(|route| {
+        use crate::http::handlers::operations;
+        route
+            .get("/pos", operations::pos::index)
+            .middleware(require_action("pos.view"));
+        route
+            .post("/pos", operations::pos::store)
+            .middleware(require_action("pos.create"));
+        route
+            .put("/pos", operations::pos::update)
+            .middleware(require_action("pos.update"));
+        route
+            .get("/crm", operations::crm::index)
+            .middleware(require_action("crm.view"));
+        route
+            .post("/crm", operations::crm::store)
+            .middleware(require_action("crm.create"));
+        route
+            .put("/crm", operations::crm::update)
+            .middleware(require_action("crm.update"));
+        route
+            .get("/assets", operations::assets::index)
+            .middleware(require_action("assets.view"));
+        route
+            .post("/assets", operations::assets::store)
+            .middleware(require_action("assets.create"));
+        route
+            .put("/assets", operations::assets::update)
+            .middleware(require_action("assets.update"));
+        route
+            .get("/projects", operations::projects::index)
+            .middleware(require_action("projects.view"));
+        route
+            .post("/projects", operations::projects::store)
+            .middleware(require_action("projects.create"));
+        route
+            .put("/projects", operations::projects::update)
+            .middleware(require_action("projects.update"));
+        route
+            .get("/manufacturing", operations::manufacturing::index)
+            .middleware(require_action("manufacturing.view"));
+        route
+            .post("/manufacturing", operations::manufacturing::store)
+            .middleware(require_action("manufacturing.create"));
+        route
+            .put("/manufacturing", operations::manufacturing::update)
+            .middleware(require_action("manufacturing.update"));
+        route
+            .get("/currencies", operations::currencies::index)
+            .middleware(require_action("currencies.view"));
+        route
+            .post("/currencies", operations::currencies::store)
+            .middleware(require_action("currencies.create"));
         route.get("/dashboard", dashboard::show);
         route.get("/profile", profile::show);
         route.put("/profile", profile::update);

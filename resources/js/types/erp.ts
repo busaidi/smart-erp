@@ -125,6 +125,7 @@ export interface SalesOrder {
 }
 
 export interface SalesOrderSummary extends SalesOrder {
+    can_delete: boolean;
     items_count: number;
     total_quantity: number;
     total: string;
@@ -224,6 +225,13 @@ export interface EntityTotal {
 }
 
 export interface DashboardStats {
+    pos_shifts: number;
+    opportunities: number;
+    fixed_assets: number;
+    projects: number;
+    production_orders: number;
+    exchange_rates: number;
+
     entities: number;
     inventory_items: number;
     accounts: number;

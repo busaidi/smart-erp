@@ -7,6 +7,8 @@ import { RustArtwork } from '../components/RustArtwork';
 import {
     BriefcaseIcon,
     BuildingIcon,
+    UsersIcon,
+    GlobeIcon,
     CalculatorIcon,
     FileChartIcon,
     LayoutGridIcon,
@@ -30,9 +32,22 @@ interface Props {
     stats: Partial<DashboardStats>;
 }
 
-type AppKey = 'entities' | 'sales' | 'purchases' | 'inventory' | 'accounting' | 'reports' | 'employees';
+type AppKey =
+    | 'entities'
+    | 'sales'
+    | 'purchases'
+    | 'inventory'
+    | 'accounting'
+    | 'reports'
+    | 'employees'
+    | 'pos'
+    | 'crm'
+    | 'assets'
+    | 'projects'
+    | 'manufacturing'
+    | 'currencies';
 
-type CategoryKey = 'relations' | 'inventory' | 'accounting' | 'people';
+type CategoryKey = 'relations' | 'inventory' | 'accounting' | 'people' | 'operations';
 
 type StatKey = keyof DashboardStats;
 
@@ -45,7 +60,7 @@ interface BaseApp {
 
 type AppDef = BaseApp & ({ status: 'live'; href: string; statKey: StatKey } | { status: 'soon' });
 
-const categoryOrder: CategoryKey[] = ['relations', 'inventory', 'accounting', 'people'];
+const categoryOrder: CategoryKey[] = ['relations', 'inventory', 'accounting', 'people', 'operations'];
 
 const appDefs: AppDef[] = [
     {
@@ -111,6 +126,60 @@ const appDefs: AppDef[] = [
         href: '/employees',
         statKey: 'employees',
     },
+    {
+        key: 'pos',
+        category: 'relations',
+        icon: ShoppingCartIcon,
+        tone: 'sky',
+        status: 'live',
+        href: '/pos',
+        statKey: 'pos_shifts',
+    },
+    {
+        key: 'crm',
+        category: 'relations',
+        icon: UsersIcon,
+        tone: 'sky',
+        status: 'live',
+        href: '/crm',
+        statKey: 'opportunities',
+    },
+    {
+        key: 'assets',
+        category: 'accounting',
+        icon: BuildingIcon,
+        tone: 'sky',
+        status: 'live',
+        href: '/assets',
+        statKey: 'fixed_assets',
+    },
+    {
+        key: 'projects',
+        category: 'operations',
+        icon: BriefcaseIcon,
+        tone: 'sky',
+        status: 'live',
+        href: '/projects',
+        statKey: 'projects',
+    },
+    {
+        key: 'manufacturing',
+        category: 'operations',
+        icon: PackageIcon,
+        tone: 'sky',
+        status: 'live',
+        href: '/manufacturing',
+        statKey: 'production_orders',
+    },
+    {
+        key: 'currencies',
+        category: 'accounting',
+        icon: GlobeIcon,
+        tone: 'sky',
+        status: 'live',
+        href: '/currencies',
+        statKey: 'exchange_rates',
+    },
 ];
 
 const statCards: { key: StatKey; icon: ComponentType<SVGProps<SVGSVGElement>>; tone: StatTone }[] = [
@@ -148,6 +217,12 @@ const copy = {
         openApp: 'فتح التطبيق',
         soonHint: 'نعمل على تجهيز هذا التطبيق',
         stats: {
+            pos_shifts: 'ورديات',
+            opportunities: 'فرص',
+            fixed_assets: 'أصول',
+            projects: 'مشاريع',
+            production_orders: 'أوامر إنتاج',
+            exchange_rates: 'أسعار صرف',
             entities: 'جهة مسجلة',
             inventory_items: 'صنف في المخزون',
             accounts: 'حساب محاسبي',
@@ -157,12 +232,19 @@ const copy = {
             entries: 'قيود يومية مرحّلة',
         },
         categories: {
+            operations: { title: 'العمليات', subtitle: 'المشاريع وتخطيط الإنتاج' },
             relations: { title: 'العملاء والجهات', subtitle: 'العملاء والموردون ودورة البيع والشراء' },
             inventory: { title: 'المخزون', subtitle: 'الأصناف والكميات وحركات الإدخال والإخراج' },
             accounting: { title: 'المحاسبة والمالية', subtitle: 'شجرة الحسابات وقيود اليومية والتقارير' },
             people: { title: 'الموارد البشرية', subtitle: 'الموظفون والأقسام والرواتب' },
         },
         apps: {
+            pos: { name: 'نقاط البيع', description: 'ورديات الصندوق والمقبوضات النقدية وفروق الإقفال.' },
+            crm: { name: 'إدارة الفرص', description: 'متابعة العملاء المحتملين ومراحل البيع وقيمة الفرص.' },
+            assets: { name: 'الأصول الثابتة', description: 'سجل الأصول وحالة الصيانة وتقدير الإهلاك.' },
+            projects: { name: 'المشاريع', description: 'ميزانيات المشاريع ومراكز التكلفة وإنجاز المهام.' },
+            manufacturing: { name: 'التصنيع', description: 'تخطيط الإنتاج واحتياجات المواد وتسجيل الهدر.' },
+            currencies: { name: 'العملات', description: 'سجل أسعار الصرف والتحويل إلى الريال العُماني.' },
             entities: {
                 name: 'الجهات والعملاء',
                 description: 'سجل موحد للعملاء والموردين مع بيانات التواصل والعناوين والملاحظات.',
@@ -211,6 +293,12 @@ const copy = {
         openApp: 'Open app',
         soonHint: 'We are still building this app',
         stats: {
+            pos_shifts: 'shifts',
+            opportunities: 'opportunities',
+            fixed_assets: 'assets',
+            projects: 'projects',
+            production_orders: 'orders',
+            exchange_rates: 'rates',
             entities: 'registered entities',
             inventory_items: 'items in stock',
             accounts: 'accounts',
@@ -220,6 +308,7 @@ const copy = {
             entries: 'journal entries',
         },
         categories: {
+            operations: { title: 'Operations', subtitle: 'Projects and production planning' },
             relations: {
                 title: 'Customers & Entities',
                 subtitle: 'Customers, suppliers and the sales & purchasing cycle',
@@ -229,6 +318,12 @@ const copy = {
             people: { title: 'Human Resources', subtitle: 'Employees, departments and salaries' },
         },
         apps: {
+            pos: { name: 'Point of sale', description: 'Cash shifts, receipts and closing differences.' },
+            crm: { name: 'CRM', description: 'Track leads, sales stages and opportunity values.' },
+            assets: { name: 'Fixed assets', description: 'Asset register, maintenance and estimated depreciation.' },
+            projects: { name: 'Projects', description: 'Project budgets, cost centres and task progress.' },
+            manufacturing: { name: 'Manufacturing', description: 'Plan output, material requirements and waste.' },
+            currencies: { name: 'Currencies', description: 'Exchange rate history and conversion to OMR.' },
             entities: {
                 name: 'Entities & Contacts',
                 description: 'A single register of customers and suppliers with contact details, addresses and notes.',

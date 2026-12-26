@@ -11,6 +11,12 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
     laravel::abort_if(user.disabled, 403)?;
     let grants = user.permissions().await?;
     for (module, table) in [
+        (Module::Pos, "pos_shifts"),
+        (Module::Crm, "opportunities"),
+        (Module::Assets, "fixed_assets"),
+        (Module::Projects, "projects"),
+        (Module::Manufacturing, "production_orders"),
+        (Module::Currencies, "exchange_rates"),
         (Module::Entities, "entities"),
         (Module::Inventory, "inventory_items"),
         (Module::Accounting, "accounts"),

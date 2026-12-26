@@ -29,6 +29,8 @@ import { formatAmount, formatDate, formatNumber } from '../../../lib/format';
 import type { InventoryItem, SalesOrder, SalesOrderItem, SalesOrderStatus } from '../../../types/erp';
 
 interface Props {
+    can_cancel: boolean;
+    can_delete: boolean;
     order: SalesOrder;
     items: SalesOrderItem[];
     inventory: Pick<InventoryItem, 'id' | 'name' | 'sku' | 'tracking'>[];
@@ -54,7 +56,7 @@ const copy = {
         edit: 'تعديل الأمر',
         delete: 'حذف',
         deleteConfirm: 'هل أنت متأكد من حذف أمر البيع هذا؟ سيتم حذف بنوده أيضاً.',
-        statTotal: 'إجمالي الأمر',
+        statTotal: 'إجمالي الأمر (ر.ع.)',
         statItems: 'عدد البنود',
         statQuantity: 'إجمالي الكميات',
         statDate: 'تاريخ الطلب',
@@ -96,11 +98,9 @@ const copy = {
         notesLabel: 'ملاحظات',
         notSet: 'غير محدد',
         noNotes: 'لا توجد ملاحظات.',
-        statusTitle: 'تحديث حالة الطلب',
         statusSubtitleDraft: 'أكّد الطلب لتثبيت البنود، أو ألغِه ما دام مسودة.',
         statusSubtitleConfirmed: 'نفّذ الطلب لخصم الكميات من المخزون وتسجيل حركات الإخراج.',
         statusSubtitleLocked: 'لا توجد إجراءات إضافية متاحة لهذه الحالة.',
-        statusFlow: 'التدفق: مسودة ← مؤكد ← منفذ',
         confirmLabel: 'تأكيد الطلب',
         fulfillLabel: 'تنفيذ الطلب',
         cancelLabel: 'إلغاء الطلب',
@@ -114,7 +114,7 @@ const copy = {
         edit: 'Edit order',
         delete: 'Delete',
         deleteConfirm: 'Are you sure you want to delete this sales order? Its line items will be deleted too.',
-        statTotal: 'Order total',
+        statTotal: 'Order total (OMR)',
         statItems: 'Line items',
         statQuantity: 'Total quantity',
         statDate: 'Order date',
@@ -157,11 +157,9 @@ const copy = {
         notesLabel: 'Notes',
         notSet: 'Not set',
         noNotes: 'No notes.',
-        statusTitle: 'Update order status',
         statusSubtitleDraft: 'Confirm the order to lock its items, or cancel it while it is still a draft.',
         statusSubtitleConfirmed: 'Fulfill the order to deduct quantities from stock and record stock-out movements.',
         statusSubtitleLocked: 'No further actions are available for this status.',
-        statusFlow: 'Workflow: Draft → Confirmed → Fulfilled',
         confirmLabel: 'Confirm order',
         fulfillLabel: 'Fulfill order',
         cancelLabel: 'Cancel order',
@@ -317,7 +315,7 @@ function AddItemForm({ orderId, inventory, t }: { orderId: number; inventory: Pr
     );
 }
 
-export default function SalesShow({ order, items, inventory, total }: Props) {
+export default function SalesShow({ order, items, inventory, total, can_cancel, can_delete }: Props) {
     const { specs, fullEditor } = useSavedLines();
     const locale = useLocale();
     const t = copy[locale];
@@ -331,12 +329,11 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
 
     if (order.status === 'draft') {
         if (items.length) transitions.push({ status: 'confirmed', label: t.confirmLabel, primary: true });
-        transitions.push({ status: 'cancelled', label: t.cancelLabel, primary: false });
     } else if (order.status === 'confirmed') {
         if (items.length) transitions.push({ status: 'fulfilled', label: t.fulfillLabel, primary: true });
-        transitions.push({ status: 'cancelled', label: t.cancelLabel, primary: false });
     }
 
+    if (can_cancel) transitions.push({ status: 'cancelled', label: t.cancelLabel, primary: false });
     const statusSubtitle =
         order.status === 'draft'
             ? t.statusSubtitleDraft
@@ -355,7 +352,7 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
             <Head title={t.metaTitle} />
 
             <PublicLayout workspace>
-                <section className="page-container py-7 sm:py-10">
+                <section className="page-container py-7 wrap-anywhere sm:py-10">
                     <StatusBanner />
 
                     <PageHeader
@@ -372,7 +369,7 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                         {t.edit}
                                     </Link>
                                 )}
-                                {(order.status === 'draft' || order.status === 'cancelled') && (
+                                {can_delete && (
                                     <DeleteButton
                                         action={`/sales/${order.id}`}
                                         label={t.delete}
@@ -383,7 +380,6 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                         }
                     />
 
-                    <TradeDocuments sale order={order} items={items} approve={canApprove} />
                     <div className="mt-6">
                         <StatGrid>
                             <StatCard
@@ -412,6 +408,59 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                             />
                         </StatGrid>
                     </div>
+                    <section
+                        className={`${cardClass} mt-5 flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between`}
+                    >
+                        <div>
+                            <div className="flex flex-wrap items-center gap-3">
+                                <h2 className="text-base font-semibold text-ink">{t.statusLabel}</h2>
+                                <span className={`${badgeClass} ${statusTone[order.status]}`}>{statusLabel}</span>
+                            </div>
+                            {canApprove && transitions.length > 0 && (
+                                <p className="mt-2 text-sm text-muted">{statusSubtitle}</p>
+                            )}
+                            {order.status === 'confirmed' && !can_cancel && (
+                                <p className="mt-2 text-sm text-muted">
+                                    {locale === 'ar'
+                                        ? 'الطلب مرتبط بتسليم أو فاتورة. للتصحيح استخدم المرتجع أو الإشعار الدائن.'
+                                        : 'A delivery or invoice prevents cancellation. Use a return or credit note to correct this order.'}
+                                </p>
+                            )}
+                            {statusForm.errors.status && (
+                                <p
+                                    role="alert"
+                                    className="mt-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs leading-6 font-semibold text-red-700"
+                                >
+                                    {statusForm.errors.status}
+                                </p>
+                            )}
+                        </div>
+                        {canApprove && transitions.length > 0 && (
+                            <div className="flex shrink-0 flex-col gap-2.5 md:flex-row">
+                                {transitions.map((transition) => (
+                                    <button
+                                        key={transition.status}
+                                        type="button"
+                                        onClick={() => changeStatus(transition.status)}
+                                        disabled={statusForm.processing}
+                                        className={`${
+                                            transition.primary ? primaryButton : dangerButton
+                                        } disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0`}
+                                    >
+                                        {statusForm.processing ? (
+                                            t.updating
+                                        ) : (
+                                            <>
+                                                {transition.label}
+                                                {transition.primary && <CheckIcon className="h-4 w-4" />}
+                                            </>
+                                        )}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </section>
+                    <TradeDocuments sale order={order} items={items} approve={canApprove} />
 
                     <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)]">
                         <div className="min-w-0 space-y-6">
@@ -424,9 +473,6 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                     <div className="flex flex-wrap items-center gap-2">
                                         <span className="rounded-sm bg-soft px-2 py-1 text-xs font-medium text-body">
                                             {formatNumber(items.length, locale)} {t.itemsCountLabel}
-                                        </span>
-                                        <span className={`${badgeClass} ${statusTone[order.status] ?? ''}`}>
-                                            {statusLabel}
                                         </span>
                                     </div>
                                 </div>
@@ -443,8 +489,8 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                     </div>
                                 ) : (
                                     <div className="overflow-x-auto">
-                                        <table className="w-full min-w-[640px] border-collapse">
-                                            <thead className="bg-canvas">
+                                        <table className="w-full border-collapse max-xl:block">
+                                            <thead className="bg-canvas max-xl:sr-only">
                                                 <tr className="border-b border-divider">
                                                     <th className={thClass}>{t.colItem}</th>
                                                     <th className={thClass}>{t.colQuantity}</th>
@@ -455,7 +501,7 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                                     )}
                                                 </tr>
                                             </thead>
-                                            <tbody>
+                                            <tbody className="max-xl:block">
                                                 {items.map((item) => {
                                                     const spec = specs.get(item.id);
                                                     const lineTotal =
@@ -464,9 +510,9 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                                     return (
                                                         <tr
                                                             key={item.id}
-                                                            className="border-b border-divider last:border-0"
+                                                            className="border-b border-divider last:border-0 max-xl:grid max-xl:grid-cols-3 max-xl:gap-3 max-xl:p-4 max-xl:[&>td]:p-0"
                                                         >
-                                                            <td className={tdClass}>
+                                                            <td className={`${tdClass} max-xl:col-span-3`}>
                                                                 <Link
                                                                     href={`/inventory/${item.inventory_item_id}`}
                                                                     className="font-semibold text-ink transition hover:text-ink"
@@ -494,20 +540,29 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                                                 </p>
                                                             </td>
                                                             <td className={`${tdClass} font-medium`}>
+                                                                <span className="mb-1 block text-xs font-medium text-muted xl:hidden">
+                                                                    {t.colQuantity}
+                                                                </span>
                                                                 <span dir="ltr">
                                                                     {formatNumber(item.quantity, locale)}
                                                                 </span>
                                                             </td>
                                                             <td className={tdClass}>
+                                                                <span className="mb-1 block text-xs font-medium text-muted xl:hidden">
+                                                                    {t.colUnitPrice}
+                                                                </span>
                                                                 <span dir="ltr">
                                                                     {formatAmount(item.unit_price, locale)}
                                                                 </span>
                                                             </td>
                                                             <td className={`${tdClass} font-semibold text-ink`}>
+                                                                <span className="mb-1 block text-xs font-medium text-muted xl:hidden">
+                                                                    {t.colLineTotal}
+                                                                </span>
                                                                 <span dir="ltr">{formatAmount(lineTotal, locale)}</span>
                                                             </td>
                                                             {isDraft && !fullEditor && (
-                                                                <td className={tdClass}>
+                                                                <td className={`${tdClass} max-xl:col-span-3`}>
                                                                     <div className="flex items-center justify-end">
                                                                         <DeleteButton
                                                                             action={`/sales/${order.id}/items/${item.id}`}
@@ -521,8 +576,8 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                                     );
                                                 })}
                                             </tbody>
-                                            <tfoot className="bg-canvas">
-                                                <tr className="border-t border-divider">
+                                            <tfoot className="bg-canvas max-xl:block">
+                                                <tr className="border-t border-divider max-xl:flex max-xl:items-center max-xl:justify-between">
                                                     <td
                                                         colSpan={3}
                                                         className="px-4 py-3.5 text-end text-sm font-medium text-muted"
@@ -532,7 +587,7 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                                     <td className={`${tdClass} font-semibold text-ink`}>
                                                         <span dir="ltr">{formatAmount(total, locale)}</span>
                                                     </td>
-                                                    {isDraft && !fullEditor && <td className={tdClass} />}
+                                                    {isDraft && !fullEditor && <td className="max-xl:hidden" />}
                                                 </tr>
                                             </tfoot>
                                         </table>
@@ -571,60 +626,10 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                             )}
                         </div>
 
-                        <div className="space-y-6">
-                            <section className={`${cardClass} p-6`}>
-                                <h2 className="text-base font-semibold text-ink">{t.statusTitle}</h2>
-                                <p className="mt-1 text-xs leading-6 font-semibold text-muted">{statusSubtitle}</p>
-                                {order.status !== 'fulfilled' && order.status !== 'cancelled' && (
-                                    <p className="mt-1 text-xs leading-6 font-semibold text-muted">{t.statusFlow}</p>
-                                )}
-
-                                {statusForm.errors.status && (
-                                    <p
-                                        role="alert"
-                                        className="mt-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs leading-6 font-semibold text-red-700"
-                                    >
-                                        {statusForm.errors.status}
-                                    </p>
-                                )}
-
-                                {canApprove && transitions.length > 0 && (
-                                    <div className="mt-4 flex flex-col gap-2.5">
-                                        {transitions.map((transition) => (
-                                            <button
-                                                key={transition.status}
-                                                type="button"
-                                                onClick={() => changeStatus(transition.status)}
-                                                disabled={statusForm.processing}
-                                                className={`${
-                                                    transition.primary ? primaryButton : dangerButton
-                                                } w-full disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0`}
-                                            >
-                                                {statusForm.processing ? (
-                                                    t.updating
-                                                ) : (
-                                                    <>
-                                                        {transition.label}
-                                                        {transition.primary && <CheckIcon className="h-4 w-4" />}
-                                                    </>
-                                                )}
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </section>
-
+                        <div className="min-w-0 space-y-6">
                             <section className={`${cardClass} p-6`}>
                                 <h2 className="text-base font-semibold text-ink">{t.detailsTitle}</h2>
-                                <dl className="mt-4 space-y-3">
-                                    <div className="flex items-center justify-between gap-3 rounded-md bg-canvas px-4 py-3">
-                                        <dt className="text-xs font-medium text-muted">{t.statusLabel}</dt>
-                                        <dd>
-                                            <span className={`${badgeClass} ${statusTone[order.status] ?? ''}`}>
-                                                {statusLabel}
-                                            </span>
-                                        </dd>
-                                    </div>
+                                <dl className="mt-4 space-y-3 [&_dd]:min-w-0 [&_dd]:text-end [&_dt]:shrink-0">
                                     <div className="flex items-center justify-between gap-3 rounded-md bg-canvas px-4 py-3">
                                         <dt className="text-xs font-medium text-muted">{t.orderDateLabel}</dt>
                                         <dd className="text-sm font-semibold text-ink">
@@ -638,9 +643,9 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                         </dd>
                                     </div>
                                     {order.entity?.email && (
-                                        <div className="flex items-center justify-between gap-3 rounded-md bg-canvas px-4 py-3">
+                                        <div className="grid gap-1.5 rounded-md bg-canvas px-4 py-3">
                                             <dt className="text-xs font-medium text-muted">{t.emailLabel}</dt>
-                                            <dd className="text-sm font-semibold text-ink">
+                                            <dd className="min-w-0 text-sm font-semibold text-ink">
                                                 <a
                                                     href={`mailto:${order.entity.email}`}
                                                     dir="ltr"

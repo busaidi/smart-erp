@@ -4,7 +4,7 @@
 
 | المرجع | متى تستخدمه؟ |
 |---|---|
-| [أقسام الخطة](plans/ERP_ROADMAP.md) | [خيارات الشركة](plans/ERP_ROADMAP.md#policies) · [المراحل المنفذة](plans/ERP_ROADMAP.md#stages) · [البنود والفواتير والضريبة](plans/ERP_ROADMAP.md#vat) · [شروط الإطلاق](plans/ERP_ROADMAP.md#release) · [المؤجل](plans/ERP_ROADMAP.md#deferred) |
+| [أقسام الخطة](plans/ERP_ROADMAP.md) | [خيارات الشركة](plans/ERP_ROADMAP.md#policies) · [المراحل المنفذة](plans/ERP_ROADMAP.md#stages) · [البنود والفواتير والضريبة](plans/ERP_ROADMAP.md#vat) · [شروط الإطلاق](plans/ERP_ROADMAP.md#release) · [أساسيات المرحلة 8](plans/ERP_ROADMAP.md#operations) · [المؤجل](plans/ERP_ROADMAP.md#deferred) |
 | [سياسات التشغيل القابلة للضبط](architecture/operating-policies.md) | لتحديد ما تختاره الشركة وما يجب أن يبقى ثابتًا، وكيف نحمي المستندات السابقة |
 | [دليل تشغيل التطبيق](../README.md) | لأوامر التشغيل والفحص وإجراءات العزل والنسخ الاحتياطي |
 

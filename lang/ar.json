@@ -1,4 +1,11 @@
 {
+    "Record saved.": "حُفظ السجل.",
+    "Duplicate record or invalid state. Refresh and check the entry.": "السجل مكرر أو حالته لا تسمح بالإجراء. حدّث الصفحة وراجع البيانات.",
+    "Shift is not open.": "الوردية غير مفتوحة.",
+    "Enter a receipt reference.": "أدخل مرجع الإيصال.",
+    "Enter a positive amount.": "أدخل مبلغًا أكبر من صفر.",
+    "Enter a three-letter foreign currency code.": "أدخل رمز عملة أجنبية من ثلاثة أحرف لاتينية.",
+    "Production order is not open.": "أمر الإنتاج غير مفتوح.",
     "Profile saved.": "تم حفظ الملف الشخصي.",
     "Line taxes are disabled for this approved order.": "اعتُمد هذا الأمر بضرائب البنود. راجع وضع الاحتساب قبل إصدار الفاتورة.",
     "Use the order editor to change lines.": "افتح تعديل الأمر لتحديث البنود والخصومات والضرائب معًا.",
