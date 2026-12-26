@@ -117,19 +117,18 @@ def activate(release):
     if previous.parent != RELEASES or release.parent != RELEASES:
         raise ValueError("Invalid release directory")
     backup()
-    migrate(release)
+    # Migration 000023 retires the tables required by the previous login handler.
+    run("systemctl", "stop", *UNITS, timeout=100)
     try:
+        migrate(release)
         switch(release)
-        run("systemctl", "restart", *UNITS, timeout=100)
+        run("systemctl", "start", *UNITS, timeout=100)
         health(release)
         time.sleep(2)
         health(release)
     except BaseException:
-        print("Activation failed. Restoring the previous application without reversing migrations.", flush=True)
-        switch(previous)
-        run("systemctl", "restart", *UNITS, timeout=100)
-        health(previous)
-        print("Previous application is healthy.", flush=True)
+        print("Activation failed. Stopping services until a compatible release is deployed.", flush=True)
+        run("systemctl", "stop", *UNITS, timeout=100)
         raise
     return previous
 

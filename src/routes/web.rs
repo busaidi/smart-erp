@@ -29,6 +29,8 @@ pub fn routes(route: &mut Router) {
         route.post("/register", auth::registrations::store);
 
         route.get("/login", auth::sessions::create);
+        route.get("/two-factor-challenge", auth::sessions::show_challenge);
+        route.post("/two-factor-challenge", auth::sessions::challenge);
         route
             .post("/login", auth::sessions::store)
             .middleware(Throttle::per_minute(20).bucket("login"));

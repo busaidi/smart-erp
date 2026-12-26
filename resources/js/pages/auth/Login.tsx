@@ -45,7 +45,7 @@ export default function Login() {
 
     return (
         <AuthLayout title={t.title} heading={t.heading} description={t.description}>
-            <Form action="/login" method="post" noValidate resetOnSuccess={['password', 'token']} className="space-y-5">
+            <Form action="/login" method="post" noValidate resetOnSuccess={['password']} className="space-y-5">
                 {({ errors, processing }) => (
                     <>
                         <FormField
@@ -76,18 +76,6 @@ export default function Login() {
                             }
                         />
 
-                        <FormField
-                            label={
-                                locale === 'ar'
-                                    ? 'رمز المصادقة أو الاسترداد (إن كان مفعّلًا)'
-                                    : 'Authenticator or recovery code (if enabled)'
-                            }
-                            name="token"
-                            type="password"
-                            autoComplete="one-time-code"
-                            dir="ltr"
-                            error={errors.token}
-                        />
                         <label className="flex w-fit cursor-pointer items-center gap-2.5 text-sm font-medium text-muted">
                             <input
                                 type="checkbox"

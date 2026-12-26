@@ -30,9 +30,9 @@ A push to `main` publishes [Smart ERP](https://erp.omanskylight.com) after the [
 
 GitHub builds the Linux binary and web assets. Only the deploy job uses the `production` environment, restricted to the `main` branch. Its SSH key can invoke only the installed [deployment helper](ops/deploy.py). Changes to the helper require a separate administrator review and installation on the server.
 
-Each deployment backs up PostgreSQL, checks the dump catalog, runs pending migrations without reseeding, switches the release and restarts the web and queue services. Secrets and uploaded files stay outside the release. The server retains ten deployment backups and five managed releases, plus the initial installation. These backups are on the same server.
+Each deployment backs up PostgreSQL, checks the dump catalog, stops the web and queue services, runs pending migrations without reseeding, switches the release and restarts the web and queue services. Secrets and uploaded files stay outside the release. The server retains ten deployment backups and five managed releases, plus the initial installation. These backups are on the same server.
 
-Use backward-compatible migrations. If startup or the server's health checks fail, the helper restores the previous application and checks it again. It never restores a database automatically. If schema recovery is needed, stop writes and review the backup before restoring. A failed external check after successful activation requires investigation.
+**Before publishing migration 000023**, have the server administrator install the updated helper. It stops both services before migration and leaves them stopped if migration, startup or local health checks fail. Fix the cause and deploy a compatible revision. The previous binary depends on retired authentication tables. Keep the database backup and its application key secure. A failed external check after successful activation requires investigation.
 
 ## ERP documentation
 
@@ -97,7 +97,11 @@ Additional banks and cash accounts can be mapped to distinct asset accounts in c
 
 ### Access controls
 
-Use `/security` to enroll a time-based authenticator (manual key) or sign out other devices. Confirming enrollment invalidates other sessions. Save all eight recovery codes offline when prompted; each can be used once in place of an authenticator code. Protected logins do not enable persistent sign-in. Keep the application key with the protected database backup: it is needed to decrypt enrolled authenticator secrets.
+Laravel Rust 0.6 handles password checks, two-factor challenges, recovery codes and signing out other devices. Keep `APP_KEY` stable across deployments and use shared session and cache stores. Check trusted proxy settings so the built-in login limit (five attempts per minute per login and client network) sees the correct client. The challenge has a separate limit.
+
+Before upgrading, confirm that enrolled users still have their authenticator apps. Migration 000023 transfers their encrypted keys and last accepted time steps to `users.two_factor` and drops the two old tables. The old recovery codes expire because only their hashes were stored. After signing in with the existing app, open `/security`, enter the current password and a fresh app code, then select **Regenerate recovery codes**. Save the eight single-use codes offline when shown.
+
+For a new enrollment, scan the QR code or enter the manual key on `/security` and confirm a fresh code. Confirmation invalidates other sessions. Protected logins require a challenge at `/two-factor-challenge` and skip persistent sign-in.
 
 At `/work`, administrators can set approval limits and assign individual warehouses by branch. A scoped member can only read the work list within their role and assigned warehouses. Clearing every warehouse restores the role's company-wide access. Recheck approver coverage after changing user roles or warehouse assignments. With limits enabled, a legacy document without an identifiable author is blocked at or above the threshold.
 

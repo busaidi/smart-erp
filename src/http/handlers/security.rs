@@ -1,73 +1,32 @@
 use crate::models::{AccessEvent, User};
-use laravel::auth::{Auth, Authenticated};
+use laravel::auth::{Auth, Authenticated, TwoFactor};
 use laravel::hash::Password;
 use laravel::inertia::{self, Page, props};
+use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
-use laravel::{crypt, db, lang};
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use totp_rs::{Builder, Secret, Totp};
 
-fn generator(raw: &str) -> laravel::Result<Totp> {
-    let secret = Secret::try_from_base32(raw).map_err(|_| laravel::abort(500))?;
-    Builder::new()
-        .with_secret(secret)
-        .build()
-        .map_err(|_| laravel::abort(500))
-}
-fn digest(code: &str) -> String {
-    use std::fmt::Write;
-    let mut output = String::with_capacity(64);
-    for byte in Sha256::digest(code.as_bytes()) {
-        write!(&mut output, "{byte:02x}").expect("string write");
-    }
-    output
-}
-
-pub async fn verify(id: u64, token: &str) -> laravel::Result<bool> {
-    db::transaction(async |_| {
-        let row = db::query!("SELECT secret,last_step FROM authenticators WHERE user_id={id} FOR UPDATE")
-            .select_as::<(String, i64)>()
-            .await?
-            .pop();
-        let Some((secret, last)) = row else {
-            return Ok(false);
-        };
-        if let Some(step) = generator(&crypt::decrypt_string(&secret)?)?
-            .check_current(token)
-            .filter(|step| *step > last as u64)
-        {
-            db::query!("UPDATE authenticators SET last_step={step} WHERE user_id={id}")
-                .update()
-                .await?;
-            return Ok(true);
-        }
-        let hash = digest(token);
-        Ok(
-            db::query!("DELETE FROM recovery_tokens WHERE user_id={id} AND digest={hash} RETURNING user_id")
-                .scalar::<u64>()
-                .await?
-                .is_some(),
-        )
-    })
-    .await
-}
-
-pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    factor: TwoFactor<User>,
+    session: Session,
+) -> laravel::Result<Page> {
     laravel::abort_if(user.disabled, 403)?;
     let id = user.id;
-    let enabled = db::query!("SELECT user_id FROM authenticators WHERE user_id={id}")
-        .scalar::<u64>()
-        .await?
-        .is_some();
-    let secret = if enabled {
-        None
-    } else {
-        session.get::<String>(&format!("setup_{id}"))
-    };
-    let codes = session.pull::<Vec<String>>(&format!("recovery_{id}"));
-    Ok(inertia::render("Security", props! {enabled,secret,codes}))
+    let enabled = user.two_factor.is_some();
+    let needs_codes = user.two_factor.as_ref().is_some_and(|c| c.recovery_codes().is_empty());
+    let setup = factor.pending()?;
+    let secret = setup.as_ref().map(|s| s.secret().to_owned());
+    let qr = setup.as_ref().map(|s| s.qr_code_svg()).transpose()?;
+    let codes = session
+        .pull::<bool>(&format!("show_codes_{id}"))
+        .filter(|v| *v)
+        .and_then(|_| user.two_factor.as_ref().map(|c| c.recovery_codes().to_vec()));
+    Ok(inertia::render(
+        "Security",
+        props! {enabled,needs_codes,secret,qr,codes},
+    ))
 }
 
 #[laravel::input]
@@ -75,69 +34,50 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
 pub struct Change {
     #[validate(required, current_password)]
     password: Password,
-    #[validate(required,one_of(["start","confirm","disable","sessions"]))]
+    #[validate(required,one_of(["start","confirm","disable","sessions","regenerate","cancel"]))]
     action: String,
     #[validate(max_length(64))]
-    token: Option<String>,
+    token: Option<Password>,
 }
 
 pub async fn store(
     auth: Auth<User>,
     Authenticated(user): Authenticated<User>,
+    factor: TwoFactor<User>,
     session: Session,
     Valid(form): Valid<Change>,
 ) -> laravel::Result<Redirect> {
     laravel::abort_if(user.disabled, 403)?;
     let id = user.id;
-    let key = format!("setup_{id}");
-    let token = form.token.as_deref().unwrap_or_default().trim();
+    let show = format!("show_codes_{id}");
+    let token = || -> laravel::Result<&Password> {
+        let Some(code) = form.token.as_ref() else {
+            invalid!(token=>lang::get!("Invalid authentication code."));
+        };
+        Ok(code)
+    };
     match form.action.as_str() {
-        "start" => {
-            session.put(&key, Secret::generate().to_base32());
+        "start" if user.two_factor.is_none() => {
+            factor.enable().await?;
         }
-        "confirm" => {
-            let Some(raw) = session.get::<String>(&key) else {
-                invalid!(token=>lang::get!("Invalid authentication code."));
-            };
-            let Some(step) = generator(&raw)?.check_current(token) else {
-                invalid!(token=>lang::get!("Invalid authentication code."));
-            };
-            let secret = crypt::encrypt_string(&raw)?;
-            let codes: Vec<_> = (0..8).map(|_| Secret::generate().to_base32()).collect();
-            auth.update_password(&form.password).await?;
-            db::transaction(async |_| {
-                if db::query!(
-                    "INSERT INTO authenticators VALUES({id},{secret},{step}) ON CONFLICT DO NOTHING RETURNING user_id"
-                )
-                .scalar::<u64>()
-                .await?
-                .is_none()
-                {
-                    invalid!(token=>lang::get!("Invalid authentication code."));
-                }
-                for code in &codes {
-                    let hash = digest(code);
-                    db::query!("INSERT INTO recovery_tokens VALUES({id},{hash})")
-                        .insert()
-                        .await?;
-                }
-                Ok(())
-            })
-            .await?;
-            session.forget(&key);
-            session.put(&format!("recovery_{id}"), codes);
+        "confirm" if user.two_factor.is_none() => {
+            factor.confirm(token()?).await?;
+            session.put(&show, true);
         }
-        "disable" => {
-            if !verify(id, token).await? {
-                invalid!(token=>lang::get!("Invalid authentication code."));
+        "cancel" if user.two_factor.is_none() => factor.disable().await?,
+        "disable" | "regenerate" if user.two_factor.is_some() => {
+            // Verification consumes a code. Refresh the guard before the next conditional write.
+            let verified = factor.verify(&user, token()?).await?;
+            auth.login(&verified).await?;
+            if form.action == "disable" {
+                factor.disable().await?;
+            } else {
+                factor.regenerate_recovery_codes().await?;
+                session.put(&show, true);
             }
-            auth.update_password(&form.password).await?;
-            db::query!("DELETE FROM authenticators WHERE user_id={id}")
-                .delete()
-                .await?;
-            session.forget(&key);
         }
-        _ => auth.update_password(&form.password).await?,
+        "sessions" => auth.logout_other_devices(&form.password).await?,
+        _ => invalid!(token=>lang::get!("Invalid authentication code.")),
     }
     AccessEvent::record(
         &format!("#{id}"),

@@ -5,7 +5,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import deploy
 
@@ -56,7 +56,7 @@ class DeploymentTests(unittest.TestCase):
                     patch.object(deploy, "switch") as switch, patch.object(deploy, "run") as run, \
                     patch.object(deploy, "health") as health:
                 if failure == "health":
-                    health.side_effect = [RuntimeError("unhealthy"), None]
+                    health.side_effect = RuntimeError("unhealthy")
                 elif failure == "migration":
                     migrate.side_effect = subprocess.CalledProcessError(1, "migrate")
                 elif failure == "backup":
@@ -67,12 +67,29 @@ class DeploymentTests(unittest.TestCase):
                 if failure == "backup":
                     migrate.assert_not_called()
                 if failure == "health":
-                    self.assertEqual([c.args[0] for c in switch.call_args_list], [self.new, self.old])
-                    self.assertEqual(run.call_count, 2)
-                    health.assert_called_with(self.old)
+                    switch.assert_called_once_with(self.new)
+                    health.assert_called_once_with(self.new)
+                    self.assertEqual(run.call_args_list, [
+                        call("systemctl", action, *deploy.UNITS, timeout=100)
+                        for action in ("stop", "start", "stop")
+                    ])
                 else:
                     switch.assert_not_called()
-                    run.assert_not_called()
+                    if failure == "backup":
+                        run.assert_not_called()
+                    else:
+                        self.assertEqual(run.call_args_list, [call("systemctl", "stop", *deploy.UNITS, timeout=100)] * 2)
+
+    def test_services_stop_before_schema_changes(self):
+        with patch.multiple(deploy, CURRENT=self.old, RELEASES=self.base), \
+                patch.object(deploy, "backup"), patch.object(deploy, "run") as run, \
+                patch.object(deploy, "migrate") as migrate, patch.object(deploy, "switch") as switch, \
+                patch.object(deploy, "health") as health, patch.object(deploy.time, "sleep"):
+            migrate.side_effect = lambda _: run.assert_called_once_with("systemctl", "stop", *deploy.UNITS, timeout=100)
+            deploy.activate(self.new)
+            switch.assert_called_once_with(self.new)
+            run.assert_called_with("systemctl", "start", *deploy.UNITS, timeout=100)
+            self.assertEqual(health.call_args_list, [call(self.new), call(self.new)])
 
     def test_failed_backup_aborts_deploy(self):
         self.exercise("backup")
@@ -80,5 +97,5 @@ class DeploymentTests(unittest.TestCase):
     def test_failed_migration_leaves_current_untouched(self):
         self.exercise("migration")
 
-    def test_bad_release_restores_previous_services(self):
+    def test_bad_release_stops_services_without_rollback(self):
         self.exercise("health")

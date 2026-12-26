@@ -5,7 +5,7 @@ description: Implements authentication, login flows, session/request guards, pol
 
 # Authentication & Authorization
 
-Consult the installed framework docs (locate via `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs`) for complete details: `authentication.md`, `authorization.md`, `passwords.md`, `verification.md`, and `social-login.md`.
+Consult the installed framework docs (locate via `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs`) for complete details: `authentication.md`, `two-factor-authentication.md`, `authorization.md`, `passwords.md`, `verification.md`, and `social-login.md`.
 
 ## Authentication
 
@@ -14,7 +14,7 @@ Consult the installed framework docs (locate via `node .agents/skills/writing-la
 - Mark core auth page handlers with `#[laravel::auth::page(...)]` (e.g., `#[laravel::auth::page(login)]`) only for the pages your app uses so guest redirects, password resets, and email verification links resolve to the right routes.
 - Extract the signed-in user in handlers with `Authenticated(user): Authenticated<User>` (or `Auth<User>` and `auth.user().await?` when guests are allowed). Protect route groups with auth middleware—don't hand-roll session checks inside handlers.
 - Register one session guard for one `User` type. Represent roles (like admin) on `User` and check them in policies rather than adding extra guards.
-- Limit login attempts by login and IP with `auth.attempt(&form.email, &form.password).throttle(Limit::per_minute(5)).await?` using `laravel::rate_limit::Limit`. Laravel clears the count on success. Limit password reset and verification requests separately.
+- In 0.6, `auth.validate` and `auth.attempt` limit attempts to five per minute by login and client network by default. After manual password validation use `auth.login(&user).with_two_factor()` for enrolled users. Keep `User.two_factor` out of JSON and use the framework challenge for all enrolled accounts. Limit password reset and verification requests separately.
 
 ## Authorization & Policies
 

@@ -301,3 +301,169 @@ async fn forgot_password_does_not_reveal_missing_accounts(app: Application) {
 
     mail.assert_nothing_sent();
 }
+
+#[laravel::test]
+async fn native_two_factor_enrollment_and_recovery(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let setup = app
+        .post("/security")
+        .acting_as(&user)
+        .form([("action", "start"), ("password", "password")])
+        .await;
+    setup.assert_redirect_to("/security");
+    let code = setup.two_factor_code();
+    let confirmed = app
+        .post("/security")
+        .acting_as(&user)
+        .with_cookies_from(&setup)
+        .form([
+            ("action", "confirm"),
+            ("password", "password"),
+            ("token", code.as_str()),
+        ])
+        .await;
+    confirmed.assert_redirect_to("/security");
+    let user = User::find_or_fail(user.id).await?;
+    let codes = user.two_factor.as_ref().unwrap().recovery_codes();
+    assert_eq!(codes.len(), 8);
+    let login = [
+        ("email", user.email.as_str()),
+        ("password", "password"),
+        ("remember", "1"),
+    ];
+    let pending = app.post("/login").form(login).await;
+    pending.assert_redirect_to("/two-factor-challenge").assert_guest();
+    app.get("/two-factor-challenge")
+        .with_cookies_from(&pending)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("auth/TwoFactorChallenge");
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&pending)
+        .form([("code", code.as_str())])
+        .await
+        .assert_invalid(&["code"])
+        .assert_guest();
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&pending)
+        .form([("code", codes[0].as_str())])
+        .await
+        .assert_authenticated_as(&user);
+    let pending = app.post("/login").form(login).await;
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&pending)
+        .form([("code", codes[0].as_str())])
+        .await
+        .assert_invalid(&["code"])
+        .assert_guest();
+    let fresh = User::find_or_fail(user.id).await?;
+    app.post("/security")
+        .acting_as(&fresh)
+        .form([
+            ("password", "password"),
+            ("action", "regenerate"),
+            ("token", codes[1].as_str()),
+        ])
+        .await
+        .assert_redirect_to("/security");
+    let fresh = User::find_or_fail(user.id).await?;
+    let replacement = fresh.two_factor.as_ref().unwrap().recovery_codes();
+    assert_eq!(replacement.len(), 8);
+    assert!(!replacement.contains(&codes[2]));
+    app.post("/security")
+        .acting_as(&fresh)
+        .form([
+            ("password", "password"),
+            ("action", "disable"),
+            ("token", replacement[0].as_str()),
+        ])
+        .await
+        .assert_redirect_to("/security");
+    assert!(User::find_or_fail(user.id).await?.two_factor.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn disabled_accounts_cannot_finish_a_pending_challenge(app: Application) -> laravel::Result<()> {
+    let credentials = laravel::auth::TwoFactorCredentials::generate()?;
+    let user = create!(User::factory() {password:"password",two_factor:&credentials}).await?;
+    app.get("/two-factor-challenge").await.assert_redirect_to("/login");
+    let pending = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    pending.assert_redirect_to("/two-factor-challenge").assert_guest();
+    let id = user.id;
+    laravel::db::query!("UPDATE users SET disabled=true WHERE id={id}")
+        .update()
+        .await?;
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&pending)
+        .form([("code", credentials.current_code())])
+        .await
+        .assert_guest()
+        .assert_redirect_to("/login");
+    Ok(())
+}
+
+#[path = "../database/migrations/2026_12_27_000023_user_two_factor.rs"]
+mod two_factor_migration;
+
+#[laravel::test]
+async fn imported_authenticator_requires_a_fresh_code(app: Application) -> laravel::Result<()> {
+    use laravel::db;
+    let user = User::factory().create().await?;
+    let id = user.id;
+    let key = laravel::crypt::encrypt_string("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")?;
+    // Exercise the real migration against temporary tables, then load its output via the model.
+    let imported = db::transaction(async |tx| {
+        db::query!(tx, "CREATE TEMP TABLE users(id bigint PRIMARY KEY) ON COMMIT DROP")
+            .statement()
+            .await?;
+        db::query!(tx, "INSERT INTO users VALUES({id})").insert().await?;
+        db::query!(
+            tx,
+            "CREATE TEMP TABLE authenticators(user_id bigint, secret text, last_step bigint)"
+        )
+        .statement()
+        .await?;
+        db::query!(tx, "CREATE TEMP TABLE recovery_tokens(user_id bigint, digest text)")
+            .statement()
+            .await?;
+        db::query!(tx, "INSERT INTO authenticators VALUES({id},{key},9223372036854775807)")
+            .insert()
+            .await?;
+        two_factor_migration::migrate(tx).await?;
+        let value = db::query!(tx, "SELECT two_factor FROM users WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        db::query!(tx, "DROP TABLE pg_temp.users").statement().await?;
+        Ok(value)
+    })
+    .await?;
+    db::query!("UPDATE users SET two_factor={imported} WHERE id={id}")
+        .update()
+        .await?;
+    let user = User::find_or_fail(id).await?;
+    let credentials = user.two_factor.as_ref().unwrap();
+    assert!(credentials.recovery_codes().is_empty());
+    app.get("/security")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("needs_codes", true);
+    let pending = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    pending.assert_guest().assert_redirect_to("/two-factor-challenge");
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&pending)
+        .form([("code", credentials.current_code())])
+        .await
+        .assert_invalid(&["code"])
+        .assert_guest();
+    Ok(())
+}

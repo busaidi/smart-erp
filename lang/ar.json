@@ -1,4 +1,14 @@
 {
+    "Your login has expired. Please log in again.": "انتهت صلاحية طلب الدخول. سجّل الدخول مجددًا.",
+    "The provided two-factor authentication code was invalid.": "رمز التحقق غير صالح أو استُخدم مسبقًا.",
+    "Too many attempts. Please try again in :seconds seconds.": {
+        "zero": "محاولات كثيرة. أعد المحاولة بعد :seconds ثانية.",
+        "one": "محاولات كثيرة. أعد المحاولة بعد :seconds ثانية.",
+        "two": "محاولات كثيرة. أعد المحاولة بعد :seconds ثانية.",
+        "few": "محاولات كثيرة. أعد المحاولة بعد :seconds ثانية.",
+        "many": "محاولات كثيرة. أعد المحاولة بعد :seconds ثانية.",
+        "other": "محاولات كثيرة. أعد المحاولة بعد :seconds ثانية."
+    },
     "Record saved.": "حُفظ السجل.",
     "Duplicate record or invalid state. Refresh and check the entry.": "السجل مكرر أو حالته لا تسمح بالإجراء. حدّث الصفحة وراجع البيانات.",
     "Shift is not open.": "الوردية غير مفتوحة.",
