@@ -24,6 +24,16 @@ If you already ran migrations on an empty database, run `cargo run -- db:seed in
 
 <p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
 
+## Automatic deployment
+
+A push to `main` publishes [Smart ERP](https://erp.omanskylight.com) after the [CI workflow](.github/workflows/ci.yml) passes. Other branches and pull requests run checks only. To redeploy the current revision, run **Actions → CI → Run workflow** on `main`. Check the **Deploy Smart ERP** job for the active commit and database backup.
+
+GitHub builds the Linux binary and web assets. Only the deploy job uses the `production` environment, restricted to the `main` branch. Its SSH key can invoke only the installed [deployment helper](ops/deploy.py). Changes to the helper require a separate administrator review and installation on the server.
+
+Each deployment backs up PostgreSQL, checks the dump catalog, runs pending migrations without reseeding, switches the release and restarts the web and queue services. Secrets and uploaded files stay outside the release. The server retains ten deployment backups and five managed releases, plus the initial installation. These backups are on the same server.
+
+Use backward-compatible migrations. If startup or the server's health checks fail, the helper restores the previous application and checks it again. It never restores a database automatically. If schema recovery is needed, stop writes and review the backup before restoring. A failed external check after successful activation requires investigation.
+
 ## ERP documentation
 
 The [documentation index](docs/README.md) links to the implementation plans and the [decision on configurable operating policies](docs/architecture/operating-policies.md).
