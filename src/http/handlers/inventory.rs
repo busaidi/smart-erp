@@ -168,7 +168,7 @@ pub async fn destroy(item: InventoryItem) -> laravel::Result<Redirect> {
     let id = item.id;
     db::transaction(async |_|{
         let item=super::inventory_movements::lock_item(id).await?;
-        if item.quantity!=0 || db::query!("SELECT EXISTS(SELECT 1 FROM sales_order_items WHERE inventory_item_id={id} UNION ALL SELECT 1 FROM purchase_order_items WHERE inventory_item_id={id} UNION ALL SELECT 1 FROM stock_counts WHERE item_id={id} UNION ALL SELECT 1 FROM inventory_movements WHERE inventory_item_id={id})").scalar::<bool>().await?==Some(true){
+        if item.quantity!=0 || db::query!("SELECT EXISTS(SELECT 1 FROM sales_order_items WHERE inventory_item_id={id} UNION ALL SELECT 1 FROM purchase_order_items WHERE inventory_item_id={id} UNION ALL SELECT 1 FROM stock_counts WHERE item_id={id} UNION ALL SELECT 1 FROM sales_policies WHERE item={id} UNION ALL SELECT 1 FROM inventory_movements WHERE inventory_item_id={id})").scalar::<bool>().await?==Some(true){
             invalid!(item=>lang::get!("Only unused items with zero stock can be deleted."));
         }
         item.delete().await?;

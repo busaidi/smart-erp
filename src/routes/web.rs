@@ -125,6 +125,7 @@ pub fn routes(route: &mut Router) {
         route.post("/logout", auth::sessions::destroy);
         route.middleware(require_admin).group(|route| {
             route.get("/admin", administration::index);
+            route.post("/admin/sales-policy", crate::http::handlers::sales_policy::store);
             route.post("/admin/controls", crate::http::handlers::controls::store);
             route.put("/admin/settings", settings::update);
             route.post("/admin/settings/branches", settings::branch);

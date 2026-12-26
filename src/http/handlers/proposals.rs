@@ -160,6 +160,10 @@ pub mod prices {
             price,
         } = form;
         db::transaction(async |_|{
+            db::query!("LOCK TABLE sales_policies IN SHARE MODE").statement().await?;
+            if !actor.is_admin() && db::query!("SELECT id FROM sales_policies WHERE list_name={list_name} AND (item IS NULL OR item={item_id}) LIMIT 1").scalar::<u64>().await?.is_some(){
+                invalid!(price=>lang::get!("Only an administrator can change a mandatory price."));
+            }
             db::query!("INSERT INTO sale_prices(list_name,item_id,price) VALUES({list_name},{item_id},{price}) ON CONFLICT(list_name,item_id) DO UPDATE SET price=excluded.price").insert().await?;
             AccessEvent::record(&format!("#{}",actor.id),"sale.price",&format!("inventory:{item_id}"),json!({"list":list_name,"price":price})).await
         }).await?;

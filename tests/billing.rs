@@ -71,6 +71,18 @@ async fn proposals_keep_original_lines_and_apply_selected_bid(app: Application) 
         .await?
         .unwrap()
         .to_string();
+    let original = line.id;
+    db::query!("UPDATE sales_order_items SET quantity=3 WHERE id={original}")
+        .update()
+        .await?;
+    app.post(format!("{page}/status"))
+        .acting_as(&user)
+        .form([("status", "confirmed"), ("proposal_id", quote.as_str())])
+        .await
+        .assert_invalid(&["status"]);
+    db::query!("UPDATE sales_order_items SET quantity=4 WHERE id={original}")
+        .update()
+        .await?;
     app.post(format!("{page}/status"))
         .acting_as(&user)
         .form([("status", "confirmed"), ("proposal_id", quote.as_str())])

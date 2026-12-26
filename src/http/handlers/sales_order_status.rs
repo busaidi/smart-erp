@@ -1,3 +1,4 @@
+use super::sales_policy::{self, Stage};
 use std::collections::BTreeMap;
 
 use laravel::auth::Authenticated;
@@ -35,6 +36,7 @@ pub async fn update(
         let message = match (order.status.as_str(), form.status.as_str()) {
             ("draft", "confirmed") => {
                 super::order_lines::check_approval("sale",order.id,order.order_date).await?;
+                sales_policy::check(order.id,actor.id,Stage::Confirm(form.proposal_id)).await?;
                 super::proposals::accept("sale",order.id,order.entity_id,form.proposal_id,actor.id).await?;
                 let lines = SalesOrderItem::query()
                     .filter(SalesOrderItem::sales_order_id.eq(order.id))
