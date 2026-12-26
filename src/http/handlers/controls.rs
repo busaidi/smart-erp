@@ -94,14 +94,7 @@ pub async fn store(
                 "journal"=>"accounting.approve",
                 _=>"inventory.approve",
             };
-            let approvers=db::query!("SELECT count(*) FROM users u WHERE NOT u.disabled AND u.role<>'pending' AND
-                (u.role='admin' OR (NOT EXISTS(SELECT 1 FROM warehouse_access a WHERE a.user_id=u.id)
-                AND EXISTS(SELECT 1 FROM roles r WHERE (r.code=u.role OR r.id IN
-                (SELECT role_id FROM additional_roles WHERE user_id=u.id))
-                AND {permission}=ANY(string_to_array(r.permissions,',')))))").scalar::<i64>().await?;
-            if approvers.unwrap_or_default()<2{
-                invalid!(threshold=>lang::get!("Assign two active approvers before setting a limit."));
-            }
+            ensure_approvers(permission).await?;
             db::query!("INSERT INTO approval_limits VALUES({kind},{value}) ON CONFLICT(kind) DO UPDATE SET threshold=excluded.threshold").insert().await?;
         }else{
             db::query!("DELETE FROM approval_limits WHERE kind={kind}").delete().await?;
@@ -153,8 +146,15 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         let limits = db::query!("SELECT kind,threshold FROM approval_limits")
             .select_as::<(String, Decimal)>()
             .await?;
+        let customers = db::query!("SELECT id,name FROM entities WHERE kind IN ('customer','both') ORDER BY name")
+            .select_as::<(u64, String)>()
+            .await?;
+        let products = db::query!("SELECT id,name FROM inventory_items ORDER BY name")
+            .select_as::<(u64, String)>()
+            .await?;
+        let pricing = super::sales_policy::choices().await?;
         Some(
-            json!({"members":members,"assignments":assignments,"limits":limits,"warehouses":super::stock::warehouses().await?}),
+            json!({"customers":customers,"products":products,"pricing":pricing,"members":members,"assignments":assignments,"limits":limits,"warehouses":super::stock::warehouses().await?}),
         )
     } else {
         None
@@ -163,4 +163,20 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         "Work",
         props! {admin,scoped,orders,stock,counts,due,journals},
     ))
+}
+
+pub(super) async fn ensure_approvers(permission: &str) -> laravel::Result<()> {
+    let approvers = db::query!(
+        "SELECT count(*) FROM users u WHERE NOT u.disabled AND u.role<>'pending' AND
+                (u.role='admin' OR (NOT EXISTS(SELECT 1 FROM warehouse_access a WHERE a.user_id=u.id)
+                AND EXISTS(SELECT 1 FROM roles r WHERE (r.code=u.role OR r.id IN
+                (SELECT role_id FROM additional_roles WHERE user_id=u.id))
+                AND {permission}=ANY(string_to_array(r.permissions,',')))))"
+    )
+    .scalar::<i64>()
+    .await?;
+    if approvers.unwrap_or_default() < 2 {
+        invalid!(threshold=>lang::get!("Assign two active approvers before setting a limit."));
+    }
+    Ok(())
 }

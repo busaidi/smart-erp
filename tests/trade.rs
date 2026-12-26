@@ -1541,3 +1541,192 @@ async fn trade_pages_and_flash_messages_follow_the_selected_locale(app: Applicat
 
     Ok(())
 }
+
+#[laravel::test]
+async fn sales_policy_checks_both_editors_and_combined_discount(app: Application) -> laravel::Result<()> {
+    use laravel::db;
+    let admin = User::factory().with_role("admin").create().await?;
+    let reviewer = User::factory().with_role("admin").create().await?;
+    let seller = User::factory().with_role("sales").create().await?;
+    let customer = create!(Entity {
+        name: "Buyer",
+        kind: "customer"
+    })
+    .await?
+    .id;
+    let item = create!(InventoryItem {
+        name: "Part",
+        unit: "pc",
+        quantity: 20,
+        unit_cost: decimal("3")
+    })
+    .await?
+    .id;
+    db::query!("INSERT INTO sale_prices VALUES('Retail',{item},100)")
+        .insert()
+        .await?;
+    let path = "/admin/sales-policy";
+    let policy = json!({"customer":customer,"list_name":"Retail","discount_limit":"10","quote":"yes","reason":"Contract","action":"save"});
+    app.post(path)
+        .acting_as(&seller)
+        .json(policy.clone())
+        .await
+        .assert_forbidden();
+    app.post(path)
+        .acting_as(&admin)
+        .json(policy)
+        .await
+        .assert_redirect_to("/work");
+    app.get("/work").acting_as(&admin).await.assert_ok();
+    let draft = |key: &str, price: &str, rebate: &str| json!({"order_number":key,"entity_id":customer,"order_date":"2026-12-26","data":json!({"revision":"","key":key,"rebate":rebate,"rows":[{"item":item,"warehouse":1,"price":price,"qty":"1","tag":"","expenses":"0","spec":{"description":"Part","discount":"6","fixed":false,"taxes":[],"reason":""}}]}).to_string()});
+    app.post("/sales")
+        .acting_as(&admin)
+        .json(draft("BAD", "99", "4"))
+        .await
+        .assert_invalid(&["data"]);
+    app.post("/sales")
+        .acting_as(&admin)
+        .json(json!({"order_number":"OLD","entity_id":customer,"order_date":"2026-12-26"}))
+        .await
+        .assert_redirect();
+    let old = db::query!("SELECT id FROM sales_orders WHERE order_number='OLD'")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    app.post(format!("/sales/{old}/items"))
+        .acting_as(&admin)
+        .json(json!({"inventory_item_id":item,"unit_price":"99","quantity":1}))
+        .await
+        .assert_invalid(&["unit_price"]);
+    for (key, rebate) in [("EXACT", "4"), ("OVER", "4.001")] {
+        app.post("/sales")
+            .acting_as(&admin)
+            .json(draft(key, "100", rebate))
+            .await
+            .assert_redirect();
+        let id = db::query!("SELECT id FROM sales_orders WHERE order_number={key}")
+            .scalar::<u64>()
+            .await?
+            .unwrap();
+        let status = format!("/sales/{id}/status");
+        app.post(&status)
+            .acting_as(&reviewer)
+            .json(json!({"status":"confirmed"}))
+            .await
+            .assert_invalid(&["status"]);
+        app.post(format!("/sales/{id}/proposals"))
+            .acting_as(&admin)
+            .json(json!({"kind":"quote","reference":key}))
+            .await
+            .assert_redirect();
+        let quote = db::query!("SELECT id FROM order_proposals WHERE sale_id={id}")
+            .scalar::<u64>()
+            .await?
+            .unwrap();
+        let confirm = json!({"status":"confirmed","proposal_id":quote});
+        if key == "OVER" {
+            app.post(&status)
+                .acting_as(&admin)
+                .json(confirm.clone())
+                .await
+                .assert_invalid(&["status"]);
+        }
+        app.post(&status)
+            .acting_as(if key == "OVER" { &reviewer } else { &admin })
+            .json(confirm)
+            .await
+            .assert_redirect();
+        app.assert_database_has("sales_orders", json!({"id":id,"status":"confirmed"}))
+            .await;
+    }
+    app.post(path)
+        .acting_as(&admin)
+        .json(json!({"customer":customer,"action":"remove","reason":"End"}))
+        .await
+        .assert_redirect();
+    assert_eq!(
+        db::query!("SELECT count(*) FROM sales_orders WHERE pricing_snapshot->'quote'->>'quote_required'='true'")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    app.post(format!("/sales/{old}/items"))
+        .acting_as(&admin)
+        .json(json!({"inventory_item_id":item,"unit_price":"99","quantity":1}))
+        .await
+        .assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
+async fn sales_policy_priority_and_revalidation(app: Application) -> laravel::Result<()> {
+    use laravel::db;
+    let admin = User::factory().with_role("admin").create().await?;
+    let customer = create!(Entity {
+        name: "A",
+        kind: "customer"
+    })
+    .await?
+    .id;
+    let item = create!(InventoryItem {
+        name: "B",
+        unit: "pc",
+        quantity: 10,
+        unit_cost: decimal("3")
+    })
+    .await?
+    .id;
+    db::query!("INSERT INTO sale_prices VALUES('General',{item},10),('Product',{item},11),('Contract',{item},12)")
+        .insert()
+        .await?;
+    let path = "/admin/sales-policy";
+    for (party, product, list, quote) in [
+        (None, None, Some("General"), Some("yes")),
+        (None, Some(item), Some("Product"), None),
+        (Some(customer), None, Some("Contract"), Some("no")),
+        (Some(customer), Some(item), None, None),
+    ] {
+        app.post(path)
+            .acting_as(&admin)
+            .json(json!({"action":"save","reason":"QA","customer":party,"item":product,"list_name":list,"quote":quote}))
+            .await
+            .assert_redirect_to("/work");
+    }
+    app.post("/sales")
+        .acting_as(&admin)
+        .json(json!({"order_number":"QA","entity_id":customer,"order_date":"2026-12-26"}))
+        .await
+        .assert_redirect();
+    let id = db::query!("SELECT id FROM sales_orders WHERE order_number='QA'")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    let page = format!("/sales/{id}");
+    app.post(format!("{page}/items"))
+        .acting_as(&admin)
+        .json(json!({"inventory_item_id":item,"unit_price":"9","quantity":1}))
+        .await
+        .assert_redirect_to(&page);
+    app.post(path)
+        .acting_as(&admin)
+        .json(json!({"action":"remove","reason":"QA","customer":customer,"item":item}))
+        .await
+        .assert_redirect_to("/work");
+    let status = format!("{page}/status");
+    app.post(&status)
+        .acting_as(&admin)
+        .json(json!({"status":"confirmed"}))
+        .await
+        .assert_invalid(&["status"]);
+    db::query!("UPDATE sales_order_items SET unit_price=12 WHERE sales_order_id={id}")
+        .update()
+        .await?;
+    app.post(&status)
+        .acting_as(&admin)
+        .json(json!({"status":"confirmed"}))
+        .await
+        .assert_redirect_to(&page);
+    app.assert_database_has("sales_orders", json!({"id":id,"status":"confirmed"}))
+        .await;
+    Ok(())
+}

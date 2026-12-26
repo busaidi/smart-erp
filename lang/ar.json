@@ -1,4 +1,10 @@
 {
+    "Remove the customer sales policy first.": "أزل تخصيص سياسة المبيعات لهذا العميل أولًا.",
+    "Use the mandatory list price for every item.": "استخدم سعر القائمة الملزمة لكل صنف. تحقق من تسجيل السعر في القائمة.",
+    "A matching customer quote is required.": "أنشئ عرض سعر مطابقًا للطلب واختره قبل التأكيد.",
+    "The combined discount requires a different approver.": "تجاوز الخصم المجمع الحد. يجب أن يعتمد الطلب شخص غير المنشئ وآخر محرّر.",
+    "Only an administrator can change a mandatory price.": "تعديل السعر الملزم متاح للمدير فقط.",
+    "Check the customer, item and price list.": "تحقق من العميل والصنف وقائمة الأسعار.",
     "Profile saved.": "تم حفظ الملف الشخصي.",
     "Line taxes are disabled for this approved order.": "اعتُمد هذا الأمر بضرائب البنود. راجع وضع الاحتساب قبل إصدار الفاتورة.",
     "Use the order editor to change lines.": "افتح تعديل الأمر لتحديث البنود والخصومات والضرائب معًا.",

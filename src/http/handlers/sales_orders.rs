@@ -1,3 +1,4 @@
+use super::sales_policy::{self, Stage};
 use std::collections::HashMap;
 
 use laravel::inertia::{self, Page, props};
@@ -110,6 +111,7 @@ pub async fn index() -> laravel::Result<Page> {
 }
 
 pub async fn create() -> laravel::Result<Page> {
+    let pricing = sales_policy::choices().await?;
     let editor = super::order_lines::editor("sale", 0).await?;
     let customers = customer_entities().await?;
     let last_order = SalesOrder::query().order_by(SalesOrder::id.desc()).first().await?;
@@ -117,7 +119,7 @@ pub async fn create() -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Apps/Sales/Form",
-        props! { order => None::<SalesOrder>, customers, suggested_number,editor },
+        props! { order => None::<SalesOrder>, customers, suggested_number,editor,pricing },
     ))
 }
 
@@ -145,6 +147,7 @@ pub async fn store(
             data,
         )
         .await?;
+        sales_policy::check(order.id, actor.id, Stage::Editor).await?;
         super::controls::author("sale", order.id, actor.id).await?;
         Ok(order)
     })
@@ -169,6 +172,11 @@ pub async fn show(order: SalesOrder) -> laravel::Result<Page> {
     let id = order.id;
     let total=laravel::db::query!("SELECT coalesce(sum(coalesce((spec->>'total')::numeric,quantity*unit_price)),0) FROM sales_order_items WHERE sales_order_id={id}").scalar::<Decimal>().await?.unwrap_or_default();
     let warehouses = super::stock::warehouses().await?;
+    let pricing = if order.status == "draft" {
+        Some(sales_policy::choices().await?)
+    } else {
+        None
+    };
     let billing = super::billing::summary("sale", order.id, order.entity_id).await?;
     let choice = |item: &InventoryItem| serde_json::json!({"id":item.id,"name":item.name,"sku":item.sku,"tracking":item.tracking});
     let inventory: Vec<_> = inventory.iter().map(choice).collect();
@@ -184,7 +192,7 @@ pub async fn show(order: SalesOrder) -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Apps/Sales/Show",
-        props! { order, items, inventory, total,warehouses,billing },
+        props! { order, items, inventory, total,warehouses,billing,pricing },
     ))
 }
 
@@ -201,8 +209,12 @@ pub async fn edit(order: SalesOrder) -> laravel::Result<Page> {
 
     let customers = customer_entities().await?;
 
+    let pricing = sales_policy::choices().await?;
     let editor = super::order_lines::editor("sale", order.id).await?;
-    Ok(inertia::render("Apps/Sales/Form", props! { order, customers,editor }))
+    Ok(inertia::render(
+        "Apps/Sales/Form",
+        props! { order, customers,editor,pricing },
+    ))
 }
 
 pub(super) async fn lock_order(id: u64) -> laravel::Result<SalesOrder> {
@@ -236,6 +248,7 @@ pub async fn update(
         )
         .await?;
         update!(order { ..form }).await?;
+        sales_policy::check(order.id, actor.id, Stage::Editor).await?;
         Ok(())
     })
     .await?;

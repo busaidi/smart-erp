@@ -1,3 +1,4 @@
+import { PolicyForm, type PolicyAdmin } from '../components/erp/SalesPolicy';
 import PageHeader from '../components/erp/PageHeader';
 import { Form, Head, Link, usePage } from '@inertiajs/react';
 import { useState } from 'react';
@@ -9,12 +10,14 @@ import { primaryButton } from '../components/public/buttons';
 type Choices = [number, string][];
 type Props = {
     scoped: boolean;
-    admin: {
-        members: Choices;
-        assignments: [number, number][];
-        warehouses: Choices;
-        limits: [string, string][];
-    } | null;
+    admin:
+        | (PolicyAdmin & {
+              members: Choices;
+              assignments: [number, number][];
+              warehouses: Choices;
+              limits: [string, string][];
+          })
+        | null;
     orders: [string, number, string, string, number][];
     stock: [string, string, string, number, number][];
     counts: [number, string, string, number, number][];
@@ -118,6 +121,7 @@ export default function Work({ admin, scoped, orders, stock, counts, due, journa
                 </section>
                 {admin && (
                     <>
+                        <PolicyForm admin={admin} />
                         <Form action="/admin/controls" method="post" className={panel}>
                             <h2 className="text-lg font-semibold">
                                 {t('منع اعتماد المنشئ عند بلوغ الحد', 'Require a different approver at the threshold')}

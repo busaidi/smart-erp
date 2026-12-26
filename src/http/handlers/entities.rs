@@ -128,6 +128,9 @@ pub async fn destroy(entity: Entity) -> laravel::Result<Redirect> {
         if laravel::db::query!("SELECT EXISTS(SELECT 1 FROM sales_orders WHERE entity_id={id} UNION ALL SELECT 1 FROM purchase_orders WHERE entity_id={id} UNION ALL SELECT 1 FROM order_proposals WHERE entity_id={id} UNION ALL SELECT 1 FROM treasury_vouchers WHERE entity_id={id})").scalar::<bool>().await?==Some(true){
             laravel::validation::invalid!(entity=>lang::get!("This entity is linked to an order."));
         }
+        if laravel::db::query!("SELECT id FROM sales_policies WHERE customer={id} LIMIT 1").scalar::<u64>().await?.is_some(){
+            laravel::validation::invalid!(entity=>lang::get!("Remove the customer sales policy first."));
+        }
         let path=entity.attachment.clone();
         entity.delete().await?;
         Ok(path)

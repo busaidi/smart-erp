@@ -28,6 +28,7 @@ pub mod reports;
 pub mod sales_order_items;
 pub mod sales_order_status;
 pub mod sales_orders;
+pub mod sales_policy;
 pub mod security;
 pub mod settings;
 pub mod stock;

@@ -1,3 +1,4 @@
+import { usePricing, resolvePolicy, PolicyHint } from './SalesPolicy';
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from 'react';
 import { router, usePage } from '@inertiajs/react';
 import D from 'decimal.js';
@@ -170,6 +171,7 @@ export function estimate(value: D, qty: D, ids: number[], taxes: Tax[], enabled:
 }
 export default function OrderLines({ sale, party, date }: { sale: boolean; party: number; date?: string }) {
     const { editor, errors } = usePage<{ editor: Editor }>().props;
+    const pricing = usePricing();
     const [e] = useState(editor);
     const ar = useLocale() === 'ar',
         t = (a: string, b: string) => (ar ? a : b);
@@ -307,7 +309,7 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                 rowKey: nextRow.current++,
                 item: p.id,
                 qty: '1',
-                price: '',
+                price: resolvePolicy(pricing, entity, p.id).price ?? '',
                 expires: null,
                 expenses: '0',
                 tag: '',
@@ -496,6 +498,7 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                     </button>
                 ))}
             {rows.map((r, i) => {
+                const policy = resolvePolicy(pricing, entity, r.item);
                 const p = product(r.item),
                     s = r.spec;
                 const update = (change: Partial<Row>) => {
@@ -618,9 +621,20 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                                         min="0.001"
                                         step="0.001"
                                         max="9999999999"
+                                        readOnly={!!policy.rule?.list_name}
                                         value={r.price}
                                         onChange={(ev) => update({ price: ev.target.value })}
                                     />
+                                    {sale && <PolicyHint customer={entity} item={r.item} />}
+                                    {policy.price && num(policy.price).cmp(num(r.price)) !== 0 && (
+                                        <button
+                                            type="button"
+                                            className="underline"
+                                            onClick={() => update({ price: policy.price! })}
+                                        >
+                                            {t('تطبيق سعر القائمة', 'Apply list price')}
+                                        </button>
+                                    )}
                                 </label>
                                 <label>
                                     {t('الخصم', 'Discount')}
@@ -706,7 +720,10 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                                             ids={s.taxes}
                                             disabled={!can}
                                             change={(ids) =>
-                                                spec({ taxes: ids, manual: ids.join() !== original.taxes.join() })
+                                                spec({
+                                                    taxes: ids,
+                                                    manual: ids.join() !== original.taxes.join(),
+                                                })
                                             }
                                         />
                                         {e.maps
@@ -724,7 +741,11 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                                                     className="underline"
                                                     type="button"
                                                     onClick={() =>
-                                                        spec({ taxes: original.taxes, manual: false, reason: '' })
+                                                        spec({
+                                                            taxes: original.taxes,
+                                                            manual: false,
+                                                            reason: '',
+                                                        })
                                                     }
                                                 >
                                                     {t('استعادة ضرائب المادة', 'Restore item taxes')}

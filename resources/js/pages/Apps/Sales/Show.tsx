@@ -1,4 +1,5 @@
-import { Form, Head, useForm } from '@inertiajs/react';
+import { usePricing, resolvePolicy, PolicyHint } from '../../../components/erp/SalesPolicy';
+import { Form, Head, useForm, usePage } from '@inertiajs/react';
 import { LinkForModule as Link, usePermission } from '../../../components/erp/AccessLink';
 import { useState } from 'react';
 import { useSavedLines } from '../../../components/erp/OrderLines';
@@ -177,9 +178,25 @@ interface Transition {
     primary: boolean;
 }
 
-function AddItemForm({ orderId, inventory, t }: { orderId: number; inventory: Props['inventory']; t: Copy }) {
+function PriceError() {
+    const { errors } = usePage().props;
+    return <span role="alert">{errors.price || errors.list_name}</span>;
+}
+
+function AddItemForm({
+    orderId,
+    customer,
+    inventory,
+    t,
+}: {
+    customer: number;
+    orderId: number;
+    inventory: Props['inventory'];
+    t: Copy;
+}) {
     const [selectedItemId, setSelectedItemId] = useState(inventory[0]?.id ?? 0);
     const [unitPrice, setUnitPrice] = useState('');
+    const { rule, price: requiredPrice } = resolvePolicy(usePricing(), customer, selectedItemId);
     const prices = useSalePrices().filter(([, id]) => id === selectedItemId);
     const approve = usePermission('sales.approve');
     const ar = useLocale() === 'ar';
@@ -217,6 +234,7 @@ function AddItemForm({ orderId, inventory, t }: { orderId: number; inventory: Pr
                                 className="block border border-divider p-2"
                             />
                         </label>
+                        <PriceError />
                         <button className="underline">{ar ? 'حفظ السعر' : 'Save price'}</button>
                     </Form>
                 </details>
@@ -239,16 +257,18 @@ function AddItemForm({ orderId, inventory, t }: { orderId: number; inventory: Pr
                                 </option>
                             ))}
                         </SelectField>
-                        {prices.map(([name, , price]) => (
-                            <button
-                                type="button"
-                                key={name}
-                                onClick={() => setUnitPrice(price)}
-                                className="me-3 text-sm underline"
-                            >
-                                {name} · {price}
-                            </button>
-                        ))}
+                        <PolicyHint customer={customer} item={selectedItemId} />
+                        {!rule?.list_name &&
+                            prices.map(([name, , price]) => (
+                                <button
+                                    type="button"
+                                    key={name}
+                                    onClick={() => setUnitPrice(price)}
+                                    className="me-3 text-sm underline"
+                                >
+                                    {name} · {price}
+                                </button>
+                            ))}
 
                         <StockFields
                             key={selectedItemId}
@@ -285,7 +305,8 @@ function AddItemForm({ orderId, inventory, t }: { orderId: number; inventory: Pr
                                 inputMode="decimal"
                                 dir="ltr"
                                 className="text-left"
-                                value={unitPrice}
+                                readOnly={!!rule?.list_name}
+                                value={rule?.list_name ? (requiredPrice ?? '') : unitPrice}
                                 onChange={(event) => setUnitPrice(event.target.value)}
                                 placeholder="0.00"
                                 error={errors.unit_price}
@@ -475,6 +496,12 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                                                         `#${item.inventory_item_id}`}{' '}
                                                                     · #{item.warehouse_id} {item.tag}
                                                                 </Link>
+                                                                {order.status === 'draft' && (
+                                                                    <PolicyHint
+                                                                        customer={order.entity_id}
+                                                                        item={item.inventory_item_id}
+                                                                    />
+                                                                )}
                                                                 <p className="mt-0.5 text-xs font-medium text-muted">
                                                                     {spec && (
                                                                         <span className="block">
@@ -565,7 +592,13 @@ export default function SalesShow({ order, items, inventory, total }: Props) {
                                             {locale === 'ar' ? 'إضافة وتعديل البنود' : 'Add or edit lines'}
                                         </Link>
                                     ) : (
-                                        <AddItemForm key={order.id} orderId={order.id} inventory={inventory} t={t} />
+                                        <AddItemForm
+                                            customer={order.entity_id}
+                                            key={order.id}
+                                            orderId={order.id}
+                                            inventory={inventory}
+                                            t={t}
+                                        />
                                     )}
                                 </>
                             )}

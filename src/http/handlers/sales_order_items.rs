@@ -1,3 +1,4 @@
+use super::sales_policy::{self, Stage};
 use laravel::lang;
 use laravel::model::create;
 use laravel::numeric::Decimal;
@@ -34,7 +35,11 @@ fn ensure_draft(order: &SalesOrder) -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn store(order: SalesOrder, Valid(form): Valid<StoreItem>) -> laravel::Result<Redirect> {
+pub async fn store(
+    laravel::auth::Authenticated(actor): laravel::auth::Authenticated<crate::models::User>,
+    order: SalesOrder,
+    Valid(form): Valid<StoreItem>,
+) -> laravel::Result<Redirect> {
     laravel::db::transaction(async |_| {
         let order = super::sales_orders::lock_order(order.id).await?;
         ensure_draft(&order)?;
@@ -65,6 +70,7 @@ pub async fn store(order: SalesOrder, Valid(form): Valid<StoreItem>) -> laravel:
             tag,
         })
         .await?;
+        sales_policy::check(order.id, actor.id, Stage::Legacy).await?;
         Ok(())
     })
     .await?;
