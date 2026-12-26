@@ -1,0 +1,4 @@
+interface:
+    display_name: 'سياسات تشغيل نظام ERP'
+    short_description: 'تصميم سياسات مرنة للشركات وحماية المستندات المعتمدة'
+    default_prompt: 'استخدم $erp-operating-policies لتحديد الخيارات المناسبة لكل شركة وكيفية تطبيقها واختبارها.'

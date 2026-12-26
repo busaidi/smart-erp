@@ -1,0 +1,4 @@
+interface:
+    display_name: 'توثيق نظام ERP وخططه'
+    short_description: 'تنظيم خطط المشروع وتوثيق القرارات وأدلة الإنجاز'
+    default_prompt: 'استخدم $erp-docs-and-plans لمراجعة خطة المشروع ومطابقتها مع أدلة الإنجاز وتحديثها.'
