@@ -26,7 +26,8 @@ try {
         & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\company-instance.ps1" -Code $code -Binary $Binary -Port 8098 -Initialize
         if ($LASTEXITCODE) { throw 'Company provisioning failed.' }
         $result=Sql "SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM journal_entries),(SELECT count(*) FROM inventory_items),(SELECT count(*) FROM company_settings),(SELECT count(*) FROM document_numbers)" $db
-        if ($result -ne '0|0|0|1|2') { throw 'Unexpected company records.' }
+        if ($result -ne '1|0|0|1|2') { throw 'Unexpected company records.' }
+        if ((Sql "SELECT count(*) FROM users WHERE email='admin@example.test' AND role='admin' AND NOT disabled" $db) -ne '1') { throw 'Missing initial administrator.' }
         $source=$uri.AbsolutePath.TrimStart('/')
         if ((Sql "SELECT has_table_privilege('$db','users','SELECT') OR has_table_privilege('$db','journal_entries','SELECT')" $source) -ne 'f') {throw 'Company login can read the existing company.'}
         'Company isolation verified.'
@@ -41,13 +42,13 @@ try {
             $env:SESSION_DRIVER='database'
             $env:APP_DEBUG='false'
             $env:APP_ENV='local'
-            $env:PGUSER=$db
-            $env:PGPASSWORD=$password
-            $env:PGDATABASE=$db
-            Remove-Item Env:APP_KEY,Env:APP_PREVIOUS_KEYS -ErrorAction SilentlyContinue
-            Copy-Item $Binary "$homeDir\browser-erp.exe"
-            Copy-Item "$root\public\favicon.ico" "$homeDir\public\favicon.ico"
             try {
+                $env:PGUSER=$db
+                $env:PGPASSWORD=$password
+                $env:PGDATABASE=$db
+                Remove-Item Env:APP_KEY,Env:APP_PREVIOUS_KEYS -ErrorAction SilentlyContinue
+                Copy-Item $Binary "$homeDir\browser-erp.exe"
+                Copy-Item "$root\public\favicon.ico" "$homeDir\public\favicon.ico"
                 node "$PSScriptRoot\browser.mjs"
                 if($LASTEXITCODE){throw 'Browser checks failed.'}
             } finally {

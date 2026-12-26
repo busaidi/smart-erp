@@ -1,3 +1,27 @@
+# Smart ERP
+
+## First sign-in · الدخول لأول مرة
+
+| Login | Default value |
+| --- | --- |
+| Email · البريد الإلكتروني | `admin@example.test` |
+| Password · كلمة المرور | `admin` |
+| Role · الصلاحية | Administrator · مدير النظام |
+
+على قاعدة جديدة، شغّل `cargo run -- migrate --seed` ثم افتح `/login` واستخدم البيانات أعلاه مباشرة. لا تحتاج إلى تسجيل حساب جديد. كلمة المرور عامة، فغيّرها قبل إتاحة النظام للآخرين أو إدخال بيانات حقيقية.
+
+For a fresh PostgreSQL database, configure `DATABASE_URL` in `.env` and run the installation with the default seeders.
+
+```sh
+cargo run -- migrate --seed
+```
+
+Sign in at `/login` with the account above. The default seed creates the administrator and loads the Oman chart of accounts. Windows company initialization (`-Initialize`) creates the same administrator automatically.
+
+If you already ran migrations on an empty database, run `cargo run -- db:seed initial_admin` to create only the administrator. This seeder skips any database with users, preserving their passwords and roles. Use plain `migrate` for upgrades to avoid restoring the standard chart over customized accounts.
+
+**The default credentials are public.** Replace them before exposing a deployment or entering real data. You can create your own administrator in **Users & permissions** (`/admin`), verify the new login, then disable the default account.
+
 <p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
 
 ## ERP documentation
@@ -6,10 +30,9 @@ The [documentation index](docs/README.md) links to the implementation plans and 
 
 ## ERP permissions
 
-Administrators can open **Users & permissions** on the dashboard (`/admin`). New registrations remain pending until an administrator assigns a role. The access-control migration keeps existing department assignments. On a new installation, verify the intended administrator's identity and numeric user ID before granting access from the project directory:
+Administrators can open **Users & permissions** on the dashboard (`/admin`). New registrations remain pending until an administrator assigns a role. The access-control migration keeps existing department assignments. To promote a registered user on an existing installation, verify their identity and numeric user ID, then run the following command from the project directory.
 
 ```sh
-cargo run -- migrate
 cargo run -- user:role <user-id> admin
 ```
 
@@ -82,7 +105,7 @@ From Employees, open `/employees/payroll`. A member with `employees.update` can 
 
 While posting is disabled, approval issues slips only. It cannot be used to pay or automatically backfill historical months. In a finance-approved instance, approval accrues the month on its first day. Gross pay less deductions debits wages; net pay, advance recovery and withholding credit their respective accounts. Recording payment also requires `accounting.approve` and debits payroll payable against the selected bank or cash account. This records one payment for the whole run and does not contact a bank. Payroll vouchers cannot be reversed independently from treasury.
 
-The isolated browser test runs with Chrome and `playwright-core` using `powershell -NoProfile -ExecutionPolicy Bypass -File tests/company-isolation.ps1 -Browser -Binary <absolute-path-to-exe>` after building frontend assets. It creates a temporary local company, registers a test user and removes its database and login after the test.
+The isolated browser test runs with Chrome and `playwright-core` using `powershell -NoProfile -ExecutionPolicy Bypass -File tests/company-isolation.ps1 -Browser -Binary <absolute-path-to-exe>` after building frontend assets. It creates a temporary local company, signs in with the seeded administrator and removes its database and login after the test.
 
 ### Independent local companies (Windows)
 
@@ -93,7 +116,7 @@ Run one instance per company. Each uses its own PostgreSQL database, login, appl
 3. Run `powershell -File .\company-instance.ps1 -Code muscat -Port 8021 -Initialize` once. Back up the generated `.env` key in `%LOCALAPPDATA%\ERP-companies\muscat` separately from data backups.
 4. Run the same command without `-Initialize` to migrate and serve the company. Back up the dedicated database and attachment directory before upgrades. The existing `backup-local.ps1` reads the main project's `.env` only.
 
-The isolation test `tests/company-isolation.ps1 -Binary <path>` creates and removes a temporary PostgreSQL login and database. It checks that the new installation has no existing users, inventory or journals, and that its login cannot read the original users or journals.
+The isolation test `tests/company-isolation.ps1 -Binary <path>` creates and removes a temporary PostgreSQL login and database. It checks that the new installation has only the initial administrator, no inventory and no journal entries, and that its login cannot read the original users or journals.
 
 | Role | Default access |
 | --- | --- |

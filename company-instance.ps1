@@ -55,5 +55,8 @@ try {
     }
     & $exe migrate
     if ($LASTEXITCODE) { throw 'Migration failed.' }
-    if (!$Initialize) { & $exe }
+    if ($Initialize) {
+        & $exe db:seed initial_admin
+        if ($LASTEXITCODE) { throw 'Initial administrator setup failed.' }
+    } else { & $exe }
 } finally { Pop-Location }

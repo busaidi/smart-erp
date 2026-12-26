@@ -72,26 +72,24 @@ try {
         await visit(path);
         await checkBrand();
     }
-    const password = randomUUID();
-    await fill({ name: 'QA Manager', email: 'manager@example.test', password, password_confirmation: password });
-    await submit('password_confirmation');
+    await visit('/login');
+    await fill({ email: 'admin@example.test', password: 'admin' });
+    await submit('password');
     await page.waitForURL('**/dashboard');
-    execFileSync(exe, ['user:role', '1', 'admin'], { cwd, stdio: 'pipe' });
-    await visit('/dashboard');
     await page.locator('a[href="/admin"]').first().waitFor();
-    console.log('Registered a disposable administrator');
-    const profileButton = page.locator('header button[aria-expanded]').filter({ hasText: 'QA Manager' });
+    console.log('Signed in with the seeded administrator');
+    const profileButton = page.locator('header button[aria-expanded]').filter({ hasText: 'Admin' });
     await profileButton.click();
     await page.keyboard.press('Escape');
     assert.equal(await profileButton.getAttribute('aria-expanded'), 'false');
     await profileButton.click();
     await page.locator('header a[href="/profile"]').click();
     await page.waitForURL('**/profile');
-    await fill({ name: 'QA Manager Updated' });
+    await fill({ name: 'Admin Updated' });
     await submit('name');
     await page.getByRole('status').waitFor();
     await visit('/profile');
-    assert.equal(await field('name').inputValue(), 'QA Manager Updated');
+    assert.equal(await field('name').inputValue(), 'Admin Updated');
     await page.setViewportSize({ width: 390, height: 844 });
     await profileButton.click();
     const accountLink = page.locator('header a[href="/security"]');
@@ -107,9 +105,9 @@ try {
     await page.getByRole('button', { name: 'العربية', exact: true }).click();
     await page.waitForFunction(() => document.documentElement.dir === 'rtl');
     await page.setViewportSize({ width: 1366, height: 900 });
-    await fill({ name: 'QA Manager' });
+    await fill({ name: 'Admin' });
     await submit('name');
-    await page.getByRole('button', { name: 'QA Manager', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Admin', exact: true }).waitFor();
     console.log('Profile, account menu and language switch verified');
     await visit('/employees/create');
     await fill({

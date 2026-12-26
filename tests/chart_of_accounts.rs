@@ -155,10 +155,11 @@ async fn default_database_seeder_includes_the_chart_and_can_run_twice(app: Appli
     app.assert_database_count("accounts", 177).await;
     app.assert_database_count("users", 1).await;
 
-    let user = User::first_where(User::email.eq("test@example.com"))
+    let user = User::first_where(User::email.eq("admin@example.test"))
         .await?
-        .expect("test user is seeded");
-    assert_eq!(user.name, "Test User");
+        .expect("initial administrator is seeded");
+    assert_eq!(user.name, "Admin");
+    assert!(user.is_admin());
 
     Ok(())
 }

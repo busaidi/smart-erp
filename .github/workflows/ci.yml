@@ -53,7 +53,7 @@ jobs:
             - name: Lint
               run: cargo clippy --all-targets -- -D warnings
 
-            - name: Verify preview seed on a fresh database
+            - name: Verify initial administrator on a fresh installation
               run: |
                   set -euo pipefail
                   export APP_ENV=local
@@ -61,20 +61,13 @@ jobs:
                   cargo build --locked --bin smart-erp
                   exe=target/debug/smart-erp
                   sql() { psql "$DATABASE_URL" -XAtv ON_ERROR_STOP=1 -c "$1"; }
-                  sql "CREATE DATABASE preview_seed_test"
-                  export DATABASE_URL="${DATABASE_URL%/*}/preview_seed_test"
-                  "$exe" migrate
-                  export SMART_ERP_DEMO_ADMIN_PASSWORD="$(openssl rand -hex 16)"
-                  "$exe" db:seed demo_admin
-                  test "$(sql 'SELECT count(*) FROM users')" = 0
-                  APP_ENV=production "$exe" db:seed demo_admin --force
-                  test "$(sql 'SELECT count(*) FROM users')" = 0
-                  export APP_ENV=demo
-                  "$exe" db:seed demo_admin
+                  sql "CREATE DATABASE installation_test"
+                  export DATABASE_URL="${DATABASE_URL%/*}/installation_test"
+                  "$exe" migrate --seed
                   query="SELECT password FROM users WHERE email='admin@example.test' AND role='admin' AND NOT disabled"
                   original=$(sql "$query")
                   test -n "$original"
-                  SMART_ERP_DEMO_ADMIN_PASSWORD="$(openssl rand -hex 16)" "$exe" db:seed demo_admin
+                  "$exe" db:seed
                   test "$(sql 'SELECT count(*) FROM users')" = 1
                   test "$(sql "$query")" = "$original"
 
