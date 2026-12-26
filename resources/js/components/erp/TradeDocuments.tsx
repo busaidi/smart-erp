@@ -2,7 +2,7 @@ import { Form, usePage } from '@inertiajs/react';
 import { usePermission } from './AccessLink';
 import { useLocale } from '../../i18n';
 import type { PurchaseOrder, PurchaseOrderItem, SalesOrder, SalesOrderItem } from '../../types/erp';
-import { secondaryButton } from '../public/buttons';
+import { primaryButton, secondaryButton } from '../public/buttons';
 import { cardClass, fieldClass } from './styles';
 
 import InvoiceBatch, { InvoicePrint } from './InvoiceBatch';
@@ -77,17 +77,18 @@ type Billing = {
     rate: string;
     offers: Offers;
 };
-export function useSalePrices() {
-    return usePage<{ billing: Billing }>().props.billing.offers.prices;
+export function useSaleOffers() {
+    return usePage<{ billing: Billing }>().props.billing.offers;
 }
 type Props = {
+    needsQuote?: boolean;
     order: SalesOrder | PurchaseOrder;
     items: (SalesOrderItem | PurchaseOrderItem)[];
     sale: boolean;
     approve: boolean;
 };
 
-export default function TradeDocuments({ order, items, sale, approve }: Props) {
+export default function TradeDocuments({ order, items, sale, approve, needsQuote = false }: Props) {
     const { billing, errors } = usePage<{ billing: Billing }>().props;
     const ar = useLocale() === 'ar';
     const t = (a: string, b: string) => (ar ? a : b);
@@ -183,31 +184,43 @@ export default function TradeDocuments({ order, items, sale, approve }: Props) {
                 </p>
             )}
             {(proposals.length > 0 || (draft && items.length > 0 && edit)) && (
-                <details className={`${cardClass} mt-6 space-y-4 p-6 text-sm`} open={draft && proposals.length > 0}>
+                <details
+                    className={`${cardClass} mt-6 space-y-4 p-6 text-sm`}
+                    open={needsQuote || (draft && proposals.length > 0)}
+                >
                     <summary className="cursor-pointer font-semibold">
                         {sale
                             ? t('عروض الأسعار', 'Quotations')
                             : t('طلب الشراء وعروض الموردين', 'Purchase request and bids')}
                     </summary>
                     {draft &&
-                        Object.entries(errors).map(([key, value]) => (
-                            <p role="alert" key={key}>
-                                {String(value)}
-                            </p>
-                        ))}
+                        Object.entries(errors)
+                            .filter(([key]) => !sale || ['reference', 'kind', 'status'].includes(key))
+                            .map(([key, value]) => (
+                                <p role="alert" key={key}>
+                                    {String(value)}
+                                </p>
+                            ))}
                     {draft &&
                         edit &&
                         (sale ? (['quote'] as const) : (['request', 'bid'] as const)).map((kind) => (
                             <Form
                                 key={kind}
+                                disableWhileProcessing
                                 action={`${base}/proposals`}
                                 method="post"
                                 resetOnSuccess
-                                className="grid gap-3 sm:grid-cols-2"
+                                className={
+                                    sale
+                                        ? 'grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]'
+                                        : 'grid gap-3 sm:grid-cols-2'
+                                }
                             >
                                 <input type="hidden" name="kind" value={kind} />
-                                <label>
-                                    {names[kind]} · {t('المرجع', 'Reference')}
+                                <label className="grid gap-1.5">
+                                    {sale
+                                        ? t('مرجع عرض السعر', 'Quotation reference')
+                                        : names[kind] + ' · ' + t('المرجع', 'Reference')}
                                     <input required name="reference" className={fieldClass} />
                                 </label>
                                 {kind === 'bid' && (
@@ -242,28 +255,35 @@ export default function TradeDocuments({ order, items, sale, approve }: Props) {
                                         ))}
                                     </>
                                 )}
-                                <button className={secondaryButton}>
-                                    {t('حفظ', 'Save')} · {names[kind]}
+                                <button className={sale ? secondaryButton + ' min-h-10' : secondaryButton}>
+                                    {sale ? t('حفظ العرض', 'Save quotation') : t('حفظ', 'Save') + ' · ' + names[kind]}
                                 </button>
                             </Form>
                         ))}
                     {proposals.map((p) => (
                         <div key={p.id} className="space-y-2 border-t border-divider pt-3">
-                            <strong>
-                                #{p.id} · {names[p.kind]} · {p.reference} · {p.party}{' '}
+                            <strong className="block">
+                                {names[p.kind]} <bdi>#{p.id}</bdi> · <bdi>{p.reference}</bdi> · <bdi>{p.party}</bdi>{' '}
                                 {p.accepted && t('معتمد', 'Accepted')}
                             </strong>
                             {p.lines.map((l) => (
                                 <p key={l.id}>
-                                    {l.spec?.code} {l.name} · {l.quantity} × {l.offer ?? l.price}{' '}
+                                    {l.spec?.code} <bdi>{l.name}</bdi> ·{' '}
+                                    <bdi dir="ltr">
+                                        {l.quantity} × {l.offer ?? l.price}
+                                    </bdi>{' '}
                                     {l.spec?.charges?.map((c) => c.label).join(' + ')}
                                 </p>
                             ))}
                             {approve && draft && p.kind !== 'request' && (
-                                <Form method="post" action={`${base}/status`}>
+                                <Form disableWhileProcessing method="post" action={`${base}/status`}>
                                     <input type="hidden" name="proposal_id" value={p.id} />
                                     <input type="hidden" name="status" value={sale ? 'confirmed' : 'ordered'} />
-                                    <button className={secondaryButton}>
+                                    <button
+                                        className={
+                                            sale ? primaryButton + ' min-h-10 w-full sm:w-auto' : secondaryButton
+                                        }
+                                    >
                                         {t('اعتماد العرض وتحويله إلى أمر', 'Accept and convert to order')}
                                     </button>
                                 </Form>

@@ -1,5 +1,5 @@
 import { usePricing, resolvePolicy, PolicyHint } from '../../../components/erp/SalesPolicy';
-import { Form, Head, useForm, usePage } from '@inertiajs/react';
+import { Form, Head, useForm } from '@inertiajs/react';
 import { LinkForModule as Link, usePermission } from '../../../components/erp/AccessLink';
 import { useState } from 'react';
 import { useSavedLines } from '../../../components/erp/OrderLines';
@@ -22,7 +22,7 @@ import {
 import { primaryButton, secondaryButton } from '../../../components/public/buttons';
 import SelectField from '../../../components/SelectField';
 import StatusBanner from '../../../components/StatusBanner';
-import TradeDocuments, { useSalePrices } from '../../../components/erp/TradeDocuments';
+import TradeDocuments, { useSaleOffers } from '../../../components/erp/TradeDocuments';
 import { kindLabel, salesStatusLabels } from '../../../content/erp';
 import { useLocale } from '../../../i18n';
 import PublicLayout from '../../../layouts/PublicLayout';
@@ -83,6 +83,7 @@ const copy = {
         quantityLabel: 'الكمية',
         quantityHint: 'أكبر من صفر',
         unitPriceLabel: 'سعر الوحدة',
+        listPriceHint: 'من القائمة الملزمة',
         unitPriceHint: 'أدخل سعر البيع المتفق عليه للوحدة',
         addItem: 'إضافة البند',
         adding: 'جارٍ الإضافة...',
@@ -142,6 +143,7 @@ const copy = {
         quantityLabel: 'Quantity',
         quantityHint: 'Greater than zero',
         unitPriceLabel: 'Unit price',
+        listPriceHint: 'From mandatory list',
         unitPriceHint: 'Enter the agreed selling price per unit',
         addItem: 'Add item',
         adding: 'Adding...',
@@ -176,9 +178,94 @@ interface Transition {
     primary: boolean;
 }
 
-function PriceError() {
-    const { errors } = usePage().props;
-    return <span role="alert">{errors.price || errors.list_name}</span>;
+function PriceList({ orderId, inventory }: Pick<Props, 'inventory'> & { orderId: number }) {
+    const ar = useLocale() === 'ar';
+    const [item, setItem] = useState(inventory[0].id);
+    const prices = useSaleOffers().prices.filter(([, id]) => id === item);
+    return (
+        <details className={cardClass + ' p-5'}>
+            <summary className="cursor-pointer text-base font-semibold text-ink">
+                {ar ? 'إدارة قوائم الأسعار' : 'Manage price lists'}
+            </summary>
+            <p className="mt-2 text-sm leading-6 text-muted">
+                {ar
+                    ? 'اختر الصنف وأدخل اسم قائمة جديدة أو موجودة. لن تتغير أسعار بنود الطلب تلقائيًا.'
+                    : 'Choose an item and enter a new or existing list name. Order lines keep their current prices.'}
+            </p>
+            <Form
+                method="post"
+                action={`/sales/${orderId}/prices`}
+                className="mt-4 grid gap-4"
+                options={{ preserveScroll: true }}
+                resetOnSuccess={['price', 'list_name']}
+            >
+                {({ errors, processing, recentlySuccessful }) => (
+                    <>
+                        <SelectField
+                            label={ar ? 'الصنف' : 'Item'}
+                            name="item_id"
+                            value={item}
+                            onChange={(e) => setItem(Number(e.target.value))}
+                            error={errors.item_id}
+                            disabled={processing}
+                        >
+                            {inventory.map((i) => (
+                                <option key={i.id} value={i.id}>
+                                    {i.name}
+                                    {i.sku ? ' · ' + i.sku : ''}
+                                </option>
+                            ))}
+                        </SelectField>
+                        {prices.length > 0 && (
+                            <ul className="flex flex-wrap gap-2 text-xs">
+                                {prices.map(([name, , price]) => (
+                                    <li key={name} className="rounded-md bg-soft px-3 py-2 text-body">
+                                        <bdi>{name}</bdi> · <bdi>{price}</bdi>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        <div key={item} className="grid gap-4 sm:grid-cols-2">
+                            <FormField
+                                label={ar ? 'اسم القائمة' : 'List name'}
+                                name="list_name"
+                                list="sale-lists"
+                                maxLength={80}
+                                required
+                                error={errors.list_name}
+                            />
+                            <datalist id="sale-lists">
+                                {prices.map(([name]) => (
+                                    <option key={name} value={name} />
+                                ))}
+                            </datalist>
+                            <FormField
+                                label={ar ? 'سعر البيع' : 'Selling price'}
+                                name="price"
+                                type="number"
+                                dir="ltr"
+                                min="0.001"
+                                max="9999999999.999"
+                                step="0.001"
+                                required
+                                error={errors.price}
+                            />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <button className={secondaryButton} disabled={processing}>
+                                {ar ? 'حفظ السعر' : 'Save price'}
+                            </button>
+                            {recentlySuccessful && (
+                                <span role="status" className="text-sm text-body">
+                                    {ar ? 'تم حفظ السعر' : 'Price saved'}
+                                </span>
+                            )}
+                        </div>
+                    </>
+                )}
+            </Form>
+        </details>
+    );
 }
 
 function AddItemForm({
@@ -195,10 +282,7 @@ function AddItemForm({
     const [selectedItemId, setSelectedItemId] = useState(inventory[0]?.id ?? 0);
     const [unitPrice, setUnitPrice] = useState('');
     const { rule, price: requiredPrice } = resolvePolicy(usePricing(), customer, selectedItemId);
-    const prices = useSalePrices().filter(([, id]) => id === selectedItemId);
-    const approve = usePermission('sales.approve');
-    const ar = useLocale() === 'ar';
-
+    const prices = useSaleOffers().prices.filter(([, id]) => id === selectedItemId);
     const selectItem = (id: number) => {
         setSelectedItemId(id);
 
@@ -210,33 +294,6 @@ function AddItemForm({
             <h2 className="text-base font-semibold text-ink">{t.addItemTitle}</h2>
             <p className="mt-1 text-xs leading-6 font-semibold text-muted">{t.addItemSubtitle}</p>
 
-            {approve && selectedItemId > 0 && (
-                <details className="mt-4 text-sm">
-                    <summary className="cursor-pointer">
-                        {ar ? 'تحديث قائمة أسعار الصنف المحدد' : 'Update price list for selected item'}
-                    </summary>
-                    <Form method="post" action={`/sales/${orderId}/prices`} className="mt-3 grid gap-3">
-                        <input name="item_id" type="hidden" value={selectedItemId} />
-                        <label>
-                            {ar ? 'اسم القائمة' : 'List name'}
-                            <input name="list_name" className="block border border-divider p-2" required />
-                        </label>
-                        <label>
-                            {ar ? 'سعر البيع' : 'Selling price'}
-                            <input
-                                name="price"
-                                type="number"
-                                min="0.001"
-                                step="0.001"
-                                required
-                                className="block border border-divider p-2"
-                            />
-                        </label>
-                        <PriceError />
-                        <button className="underline">{ar ? 'حفظ السعر' : 'Save price'}</button>
-                    </Form>
-                </details>
-            )}
             <Form action={`/sales/${orderId}/items`} method="post" noValidate className="mt-5 space-y-5">
                 {({ errors, processing }) => (
                     <>
@@ -308,7 +365,11 @@ function AddItemForm({
                                 onChange={(event) => setUnitPrice(event.target.value)}
                                 placeholder="0.00"
                                 error={errors.unit_price}
-                                hint={<span className="text-xs text-muted">{t.unitPriceHint}</span>}
+                                hint={
+                                    <span className="text-xs text-muted">
+                                        {rule?.list_name ? t.listPriceHint : t.unitPriceHint}
+                                    </span>
+                                }
                             />
                         </div>
 
@@ -344,12 +405,16 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
     const statusLabel = kindLabel(salesStatusLabels, locale, order.status);
     const isDraft = usePermission('sales.update') && order.status === 'draft';
     const canApprove = usePermission('sales.approve');
+    const hasQuotes = useSaleOffers().proposals.length > 0;
+    const { quote } = resolvePolicy(usePricing(), order.entity_id, 0);
+    const needsQuote = order.status === 'draft' && items.length > 0 && (hasQuotes || quote?.quote_required === true);
     const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
 
     const transitions: Transition[] = [];
 
     if (order.status === 'draft') {
-        if (items.length) transitions.push({ status: 'confirmed', label: t.confirmLabel, primary: true });
+        if (items.length && !needsQuote)
+            transitions.push({ status: 'confirmed', label: t.confirmLabel, primary: true });
     } else if (order.status === 'confirmed') {
         if (items.length) transitions.push({ status: 'fulfilled', label: t.fulfillLabel, primary: true });
     }
@@ -361,6 +426,14 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
             : order.status === 'confirmed'
               ? t.statusSubtitleConfirmed
               : t.statusSubtitleLocked;
+
+    const quoteHint = hasQuotes
+        ? locale === 'ar'
+            ? 'لتأكيد الطلب، اعتمد العرض المطابق للبنود من قسم عروض الأسعار.'
+            : 'To confirm the order, accept the matching quotation below.'
+        : locale === 'ar'
+          ? 'يلزم حفظ عرض سعر للعميل ثم اعتماده لتأكيد الطلب.'
+          : 'A saved and accepted customer quotation is required to confirm this order.';
 
     const changeStatus = (status: SalesOrderStatus) => {
         statusForm.clearErrors();
@@ -437,8 +510,8 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
                                 <h2 className="text-base font-semibold text-ink">{t.statusLabel}</h2>
                                 <span className={`${badgeClass} ${statusTone[order.status]}`}>{statusLabel}</span>
                             </div>
-                            {canApprove && transitions.length > 0 && (
-                                <p className="mt-2 text-sm text-muted">{statusSubtitle}</p>
+                            {(needsQuote || (canApprove && transitions.length > 0)) && (
+                                <p className="mt-2 text-sm text-muted">{needsQuote ? quoteHint : statusSubtitle}</p>
                             )}
                             {order.status === 'confirmed' && !can_cancel && (
                                 <p className="mt-2 text-sm text-muted">
@@ -465,7 +538,11 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
                                         onClick={() => changeStatus(transition.status)}
                                         disabled={statusForm.processing}
                                         className={`${
-                                            transition.primary ? primaryButton : dangerButton
+                                            transition.primary
+                                                ? primaryButton
+                                                : needsQuote
+                                                  ? 'self-end rounded-sm px-3 py-2 text-sm text-red-700 hover:bg-red-50 focus-visible:ring-2'
+                                                  : dangerButton
                                         } disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0`}
                                     >
                                         {statusForm.processing ? (
@@ -481,7 +558,7 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
                             </div>
                         )}
                     </section>
-                    <TradeDocuments sale order={order} items={items} approve={canApprove} />
+                    <TradeDocuments sale needsQuote={needsQuote} order={order} items={items} approve={canApprove} />
 
                     <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)]">
                         <div className="min-w-0 space-y-6">
@@ -656,6 +733,9 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
                                         />
                                     )}
                                 </>
+                            )}
+                            {order.status === 'draft' && canApprove && inventory.length > 0 && (
+                                <PriceList orderId={order.id} inventory={inventory} />
                             )}
                         </div>
 

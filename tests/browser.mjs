@@ -217,19 +217,21 @@ try {
     assert.equal(await field('unit_price').isEditable(), false);
     assert.equal(Number(await field('unit_price').inputValue()), 10);
     await text('عرض سعر مطابق مطلوب');
-    await visit('/work');
-    await policyForm.locator('[name=customer]').selectOption('1');
-    await policyForm.locator('[name=reason]').fill('QA reset');
-    await policyForm.locator('button[value=remove]').click();
-    await text('العرض اختياري حاليًا');
-    console.log('Sales policy, required price and quote, removal verified');
-    await visit('/sales/1');
-    await field('inventory_item_id').selectOption('1');
-    await fill({ quantity: '2', unit_price: '10' });
+    await field('quantity').fill('2');
     await submit('unit_price');
     await text('20.000');
     const click = async (name) => page.getByRole('button', { name, exact: true }).first().click();
-    await click('تأكيد الطلب');
+    const confirmOrder = page.getByRole('button', { name: 'تأكيد الطلب', exact: true });
+    const quoteForm = page.locator('form[action="/sales/1/proposals"]');
+    await quoteForm.waitFor();
+    assert.equal(await confirmOrder.count(), 0);
+    await quoteForm.locator('[name=reference]').fill('QA-Q');
+    await quoteForm.locator('button').click();
+    await text('QA-Q');
+    assert.equal(await confirmOrder.count(), 0);
+    await click('اعتماد العرض وتحويله إلى أمر');
+    await page.getByRole('button', { name: 'تنفيذ الطلب', exact: true }).first().waitFor();
+    assert.equal(await priceForm.count(), 0);
     const invoice = page
         .locator('details')
         .filter({ has: page.locator('input[name="kind"][value="invoice"]') })
@@ -241,6 +243,12 @@ try {
     assert.equal(await page.getByRole('button', { name: 'إلغاء الطلب', exact: true }).count(), 0);
     await click('تنفيذ الطلب');
     await text('المنفّذ 2');
+    await visit('/work');
+    await policyForm.locator('[name=customer]').selectOption('1');
+    await policyForm.locator('[name=reason]').fill('QA reset');
+    await policyForm.locator('button[value=remove]').click();
+    await text('العرض اختياري حاليًا');
+    console.log('Sales policy, required price and quote, removal verified');
     await visit('/purchases/create');
     await field('entity_id').selectOption('1');
     await fill({ order_number: 'QA-PO', order_date: '2026-01-01' });
@@ -345,6 +353,14 @@ try {
         assert.equal(await page.locator('input:invalid').count(), 0);
         await submit('order_date');
         await page.waitForURL(`**/${module}/2`);
+        if (sale) {
+            await priceForm.locator('..').locator('summary').click();
+            await priceForm.locator('[name=item_id]').selectOption('1');
+            await fill({ list_name: 'QA retail', price: '15' });
+            await submit('price');
+            await priceForm.locator('li').filter({ hasText: '15.000' }).waitFor();
+            await text('210.000');
+        }
         await visit(`/${module}/2/edit`);
         await page.locator('[data-line="1"]').waitFor();
         assert.equal(await page.locator('[data-line]').count(), 2);
