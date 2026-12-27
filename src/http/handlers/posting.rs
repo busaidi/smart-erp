@@ -15,10 +15,10 @@ pub async fn today() -> laravel::Result<Date> {
 }
 
 pub async fn enabled(date: Date) -> laravel::Result<bool> {
-    let start =
-        db::query!("SELECT posting_from FROM company_settings WHERE id=1 AND posting_from IS NOT NULL FOR SHARE")
-            .scalar::<Date>()
-            .await?;
+    let start = db::query!("SELECT posting_from FROM company_settings WHERE id=1 FOR SHARE")
+        .scalar::<Option<Date>>()
+        .await?
+        .flatten();
     if start.is_some_and(|d| date < d) {
         invalid!(status=>lang::get!("The fiscal period is closed."));
     }
@@ -27,7 +27,7 @@ pub async fn enabled(date: Date) -> laravel::Result<bool> {
 
 // A positive amount is a debit. Every pair is created inside its source transaction.
 #[derive(Default)]
-pub struct Entry(BTreeMap<String, Decimal>);
+pub struct Entry(BTreeMap<String, Decimal>, BTreeMap<u64, Decimal>);
 impl Entry {
     pub fn pair(&mut self, debit: &str, credit: &str, amount: Decimal) {
         *self.0.entry(debit.to_owned()).or_default() += &amount;
@@ -35,7 +35,7 @@ impl Entry {
     }
     pub async fn post(self, kind: &str, id: u64, actor: u64, date: Date) -> laravel::Result<()> {
         super::settings::ensure_open(date).await?;
-        let mut lines = BTreeMap::<u64, Decimal>::new();
+        let mut lines = self.1;
         for (purpose, amount) in self.0 {
             if amount == Decimal::default() {
                 continue;
@@ -56,20 +56,35 @@ impl Entry {
 }
 
 async fn write(kind: &str, id: u64, actor: u64, date: Date, lines: BTreeMap<u64, Decimal>) -> laravel::Result<()> {
+    let mode = match kind {
+        "document" | "movement" | "payroll" => super::policies::value(&format!("{kind}_posting"), None).await?,
+        "voucher" => {
+            if db::query!("SELECT EXISTS(SELECT 1 FROM journal_sources s JOIN journal_entries j ON j.id=s.journal_id WHERE j.status='draft' AND j.entry_date<=(now() AT TIME ZONE 'Asia/Muscat')::date)").scalar::<bool>().await?==Some(true){
+                invalid!(status=>lang::get!("Post pending source journals first."));
+            }
+            "immediate".to_owned()
+        }
+        _ => "immediate".to_owned(),
+    };
+    let pending = mode != "immediate";
+    let status = if pending { "draft" } else { "posted" };
     let reference = format!("{kind}:{id}");
     let entry = create!(JournalEntry {
         entry_date: date,
         description: &reference,
         reference: Some(reference.clone()),
-        status: "posted"
+        status: status
     })
     .await?;
     let journal = entry.id;
     db::query!(
-        "INSERT INTO journal_sources(journal_id,source_kind,source_id,actor_id) VALUES({journal},{kind},{id},{actor})"
+        "INSERT INTO journal_sources(journal_id,source_kind,source_id,actor_id,posting_mode) VALUES({journal},{kind},{id},{actor},{mode})"
     )
     .insert()
     .await?;
+    if pending {
+        super::controls::author("journal", journal, actor).await?;
+    }
     let mut balance = Decimal::default();
     for (account_id, value) in lines {
         balance += &value;
@@ -91,9 +106,9 @@ async fn write(kind: &str, id: u64, actor: u64, date: Date, lines: BTreeMap<u64,
     }
     AccessEvent::record(
         &format!("#{actor}"),
-        "journal.posted",
+        if pending { "journal.pending" } else { "journal.posted" },
         &format!("journal:{journal}"),
-        json!({"source":reference}),
+        json!({"source":reference,"mode":mode}),
     )
     .await
 }
@@ -175,6 +190,13 @@ pub async fn invoice(id: u64, actor: u64) -> laravel::Result<()> {
         entry.pair("input_tax", "output_tax", reverse * &sign);
         entry.pair("expense", "input_tax", blocked * sign);
     }
+    // Redirect the allocated portion away from the company default.
+    for (account, amount) in super::taxes::distributions::allocate(id, sale).await? {
+        let purpose = if sale { "output_tax" } else { "input_tax" };
+        let debit = if sale { -amount } else { amount };
+        *entry.0.entry(purpose.to_owned()).or_default() -= &debit;
+        *entry.1.entry(account).or_default() += debit;
+    }
     entry.post("document", id, actor, date).await
 }
 
@@ -201,7 +223,13 @@ pub async fn movement(m: &InventoryMovement, actor: u64) -> laravel::Result<()> 
                 .scalar::<Decimal>()
                 .await?
                 .ok_or_else(|| laravel::abort(404))?;
-            entry.pair("inventory", "freight", value - &base);
+            let movement_id = m.id;
+            let freight =
+                db::query!("SELECT freight FROM inventory_movements WHERE id={movement_id} AND freight IS NOT NULL")
+                    .scalar::<Decimal>()
+                    .await?
+                    .unwrap_or_else(|| value - &base);
+            entry.pair("inventory", "freight", freight);
             entry.pair("inventory", "received_unbilled", base);
         }
         _ => entry.pair("inventory", "adjustment", value),

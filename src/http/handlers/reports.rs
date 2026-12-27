@@ -12,6 +12,7 @@ pub struct Overview {
 
 pub async fn index(Authenticated(user): Authenticated<User>, Query(filter): Query<Overview>) -> laravel::Result<Page> {
     let grants = user.permissions().await?;
+    let available = super::policies::value("reorder_basis", None).await? == "available";
     let costs = grants.contains("reports.costs");
     let salaries = grants.contains("reports.payroll");
     let page = filter.page.unwrap_or(1).max(1);
@@ -34,7 +35,9 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filter): Quer
       FROM amounts a JOIN entities e ON a.entity_id=e.id WHERE a.status<>'cancelled' GROUP BY a.side,e.id),
     stock AS (
       SELECT id,name,sku,unit,quantity,reorder_level,unit_cost::text, (quantity*unit_cost)::text value,
-      CASE WHEN quantity<=0 THEN 'out' WHEN quantity<=reorder_level THEN 'low' ELSE 'in' END stock_status FROM inventory_items),
+      CASE WHEN alert_qty<=0 THEN 'out' WHEN alert_qty<=reorder_level THEN 'low' ELSE 'in' END stock_status FROM
+      (SELECT i.*,CASE WHEN {available} THEN coalesce(b.available,0) ELSE i.quantity END alert_qty FROM inventory_items i
+        LEFT JOIN (SELECT item_id,sum(available) available FROM stock_by_location GROUP BY item_id) b ON b.item_id=i.id) q),
     posted AS (
       SELECT l.account_id,sum(l.debit) debit,sum(l.credit) credit FROM journal_entry_lines l JOIN journal_entries j ON j.id=l.journal_entry_id WHERE j.status='posted' GROUP BY 1),
     balances AS (

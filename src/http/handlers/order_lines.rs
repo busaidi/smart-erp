@@ -36,13 +36,47 @@ struct Edit {
     expenses: D,
     spec: Spec,
 }
+#[derive(Serialize, Deserialize)]
+struct Installment {
+    due: Date,
+    percent: D,
+}
+
 #[derive(Deserialize)]
 struct Draft {
     revision: String,
     key: String,
     terms: Option<i32>,
+    agreed_due: Option<Date>,
+    #[serde(default)]
+    installments: Vec<Installment>,
     rebate: D,
     rows: Vec<Edit>,
+}
+
+// The issuing branch is taken from the submitted warehouses at creation time.
+pub(super) async fn numbering_branch(data: Option<&str>) -> laravel::Result<u64> {
+    if let Some(raw) = data {
+        let draft = taxes::decode::<Draft>(raw)?;
+        let warehouses = draft.rows.iter().map(|r| r.warehouse).collect::<BTreeSet<_>>();
+        if warehouses.last().is_some_and(|&id| i64::try_from(id).is_ok()) && draft.rows.len() <= 500 {
+            let ids = json!(warehouses).to_string();
+            let branches = db::query!(
+                "SELECT branch_id FROM warehouses WHERE id IN (
+                    SELECT value::bigint FROM jsonb_array_elements_text({ids}::text::jsonb)
+                ) ORDER BY id FOR SHARE"
+            )
+            .select_as::<u64>()
+            .await?;
+            if let Some(&first) = branches.first()
+                && branches.len() == warehouses.len()
+                && branches.iter().all(|b| *b == first)
+            {
+                return Ok(first);
+            }
+        }
+    }
+    invalid!(order_number=>lang::get!("A branch-numbered order must use a single branch."));
 }
 
 pub async fn revision(side: &str, id: u64) -> laravel::Result<String> {
@@ -62,17 +96,28 @@ pub async fn editor(side: &str, id: u64) -> laravel::Result<Value> {
         'taxes',coalesce(CASE WHEN {sale} THEN p.sales ELSE p.purchases END,'[]'::jsonb),
         'vendors',CASE WHEN NOT {sale} THEN ARRAY(SELECT v FROM vendor_items v WHERE v.item=i.id) END) ORDER BY i.name),'[]'::jsonb)::text
         FROM inventory_items i LEFT JOIN material_profiles p ON i.id=p.item").scalar::<String>().await?.unwrap_or_default();
+    let suggestion = super::policies::value("lot_suggestion", None).await?;
     let balances = if sale {
-        db::query!("SELECT b.item_id,b.warehouse_id,b.tag,(b.quantity-coalesce(r.reserved,0))::bigint FROM stock_balances b LEFT JOIN
-        (SELECT inventory_item_id,warehouse_id,coalesce(tag,'') tag,sum(quantity-delivered) reserved FROM sales_order_items l JOIN sales_orders o ON o.id=l.sales_order_id WHERE o.status='confirmed' GROUP BY 1,2,3) r
-        ON r.inventory_item_id=b.item_id AND r.warehouse_id=b.warehouse_id AND r.tag=b.tag WHERE b.expires IS NULL OR b.expires>=(now() AT TIME ZONE 'Asia/Muscat')::date").select_as::<(u64,u64,String,i64)>().await?
+        db::query!("SELECT b.item_id,b.warehouse_id,b.tag,b.available FROM stock_availability b
+        WHERE b.available>0 ORDER BY b.item_id,b.warehouse_id,
+        CASE WHEN {suggestion}='expiry' THEN b.expires END NULLS LAST,
+        CASE WHEN {suggestion}='oldest' THEN (SELECT m.id FROM inventory_movements m WHERE m.inventory_item_id=b.item_id
+          AND m.warehouse_id=b.warehouse_id AND m.tag=b.tag AND m.kind='in' ORDER BY m.id LIMIT 1) END NULLS LAST,b.tag")
+        .select_as::<(u64,u64,String,i64)>().await?
     } else {
         vec![]
     };
     let rows=db::query!("SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'item',l.inventory_item_id,'warehouse',l.warehouse_id,'qty',l.quantity::text,'price',l.price::text,
       'tag',coalesce(l.tag,''),'expires',d.expires,'expenses',d.expenses::text,'spec',d.spec) ORDER BY l.id),'[]'::jsonb)::text FROM trade_lines l JOIN line_details d USING(side,id) WHERE l.side={side} AND l.order_id={id}").scalar::<String>().await?.unwrap_or_default();
-    let (terms,rebate)=db::query!("SELECT terms,rebate FROM sales_orders WHERE {sale} AND id={id} UNION ALL SELECT terms,rebate FROM purchase_orders WHERE NOT {sale} AND id={id}").select_as::<(Option<i32>,D)>().await?.pop().unwrap_or_default();
+    let (terms,rebate,agreed_due,plan)=db::query!("SELECT terms,rebate,agreed_due,installments::text FROM sales_orders WHERE {sale} AND id={id} UNION ALL SELECT terms,rebate,agreed_due,installments::text FROM purchase_orders WHERE NOT {sale} AND id={id}").select_as::<(Option<i32>,D,Option<Date>,String)>().await?.pop().unwrap_or_default();
+    let installments = if plan.is_empty() {
+        json!([])
+    } else {
+        serde_json::from_str::<Value>(&plan)?
+    };
     let (enabled, legacy) = taxes::mode().await?;
+    let issue = taxes::issue_rules(sale, id).await?;
+    let selection = taxes::selection_settings(sale).await?;
     let taxes = taxes::catalog()
         .await?
         .into_iter()
@@ -84,8 +129,8 @@ pub async fn editor(side: &str, id: u64) -> laravel::Result<Value> {
         .filter(|(_, source, _, _)| taxes.iter().any(|v| v.id == *source))
         .collect::<Vec<_>>();
     Ok(
-        json!({"revision":revision,"terms":terms,"rebate":rebate.to_string(),"items":serde_json::from_str::<Value>(&items)?,"rows":serde_json::from_str::<Value>(&rows)?,
-      "balances":balances,"warehouses":stock::warehouses().await?,"maps":maps,"enabled":enabled,"legacy":legacy,"taxes":taxes,"today":super::posting::today().await?}),
+        json!({"issue":issue,"selection":selection,"revision":revision,"terms":terms,"agreed_due":agreed_due,"installments":installments,"rebate":rebate.to_string(),"items":serde_json::from_str::<Value>(&items)?,"rows":serde_json::from_str::<Value>(&rows)?,
+      "suggestion":suggestion,"balances":balances,"warehouses":stock::warehouses().await?,"maps":maps,"enabled":enabled,"legacy":legacy,"taxes":taxes,"today":super::posting::today().await?}),
     )
 }
 
@@ -182,11 +227,27 @@ pub async fn save(order: Order<'_>, data: Option<String>) -> laravel::Result<()>
         revision: expected,
         key,
         terms,
+        agreed_due,
+        installments,
         rebate,
         mut rows,
     } = taxes::decode(&raw)?;
+    if !installments.is_empty()
+        && (terms.is_some()
+            || agreed_due.is_some()
+            || !(2..=120).contains(&installments.len())
+            || installments.iter().any(|r| {
+                r.due < date || r.percent <= D::default() || r.percent > D::from(100) || r.percent.round(3) != r.percent
+            })
+            || installments.windows(2).any(|r| r[0].due >= r[1].due)
+            || installments.iter().map(|r| r.percent.clone()).sum::<D>() != D::from(100))
+    {
+        invalid!(data=>lang::get!("Use increasing installment dates from the order date and positive percentages totaling 100%."));
+    }
+    let plan = serde_json::to_string(&installments)?;
     if rows.len() > 500
         || !money(&rebate)
+        || agreed_due.is_some_and(|d| d < date || terms.is_some())
         || terms.is_some_and(|d| !(0..=3650).contains(&d))
         || key.is_empty()
         || key.len() > 80
@@ -204,9 +265,9 @@ pub async fn save(order: Order<'_>, data: Option<String>) -> laravel::Result<()>
     }
     let key = creating.then_some(key);
     if sale {
-        db::query!("UPDATE sales_orders SET request_key=coalesce({key},request_key),terms={terms},rebate={rebate} WHERE id={id}").update().await?;
+        db::query!("UPDATE sales_orders SET request_key=coalesce({key},request_key),terms={terms},agreed_due={agreed_due},installments={plan}::text::jsonb,rebate={rebate} WHERE id={id}").update().await?;
     } else {
-        db::query!("UPDATE purchase_orders SET request_key=coalesce({key},request_key),terms={terms},rebate={rebate} WHERE id={id}").update().await?;
+        db::query!("UPDATE purchase_orders SET request_key=coalesce({key},request_key),terms={terms},agreed_due={agreed_due},installments={plan}::text::jsonb,rebate={rebate} WHERE id={id}").update().await?;
     }
     let can = actor.permissions().await?.contains(if sale {
         "sales.tax_override"
@@ -214,9 +275,15 @@ pub async fn save(order: Order<'_>, data: Option<String>) -> laravel::Result<()>
         "purchases.tax_override"
     });
     let (enabled, legacy) = taxes::mode().await?;
+    let selection = super::policies::value(taxes::selection_key(sale), Some(party)).await?;
     let all = taxes::catalog().await?;
     let mut old =
-        db::query!("SELECT id,coalesce(spec,'null'::jsonb)::text FROM line_details WHERE side={side} AND parent={id}")
+        db::query!("SELECT d.id,coalesce(d.spec||jsonb_build_object('prior_context',
+                jsonb_build_object('item',l.inventory_item_id,'party',o.entity_id,'date',o.order_date)),'null'::jsonb)::text
+            FROM line_details d JOIN trade_lines l USING(side,id)
+            CROSS JOIN (SELECT entity_id,order_date FROM sales_orders WHERE {sale} AND id={id}
+                UNION ALL SELECT entity_id,order_date FROM purchase_orders WHERE NOT {sale} AND id={id}) o
+            WHERE d.side={side} AND d.parent={id}")
             .select_as::<(u64, String)>()
             .await?
             .into_iter()
@@ -252,12 +319,18 @@ pub async fn save(order: Order<'_>, data: Option<String>) -> laravel::Result<()>
         if r.spec.description.trim().is_empty() {
             r.spec.description = description;
         }
-        r.spec.manual = r.spec.taxes != ids;
+        if enabled && selection == "automatic" && r.spec.taxes != ids {
+            invalid!(data=>lang::get!("Automatic tax selection is locked."));
+        }
+        r.spec.manual = r.spec.taxes != ids || enabled && selection == "manual";
         if r.spec.manual && (!can || r.spec.reason.trim().is_empty()) {
             invalid!(data=>lang::get!("Tax changes require permission and a reason."));
         }
         if enabled || r.spec.manual {
-            components(&all, &r.spec.taxes, side, date)?;
+            let parts = components(&all, &r.spec.taxes, side, date)?;
+            if enabled && selection == "manual" && !parts.iter().any(|t| t.category != "extra") {
+                invalid!(data=>lang::get!("Select a VAT classification manually and give the reason."));
+            }
         }
         let gross = &r.qty * &r.price;
         if !r.spec.fixed && r.spec.discount > D::from(100) || r.spec.fixed && r.spec.discount > gross {
@@ -292,6 +365,9 @@ pub async fn save(order: Order<'_>, data: Option<String>) -> laravel::Result<()>
         };
         let (net, mut charges) = calculate(&(value - &r.spec.share), qty, &parts)?;
         record_selection(&mut charges, &all, &r.spec.taxes, |selected| {
+            if enabled && selection == "manual" {
+                return "manual";
+            }
             match defaults.iter().position(|id| *id == selected) {
                 Some(index) if original.get(index) != Some(&selected) => "party",
                 Some(_) => "item",
@@ -313,6 +389,7 @@ pub async fn save(order: Order<'_>, data: Option<String>) -> laravel::Result<()>
         snapshot["total"] = json!((&net + &tax).to_string());
         snapshot["charges"] = json!(charges);
         snapshot["detailed"] = json!(enabled);
+        snapshot["tax_selection"] = json!(selection);
         snapshot["legacy"] = json!(legacy);
         let spec = snapshot.to_string();
         let price = r.price;
@@ -332,13 +409,20 @@ pub async fn save(order: Order<'_>, data: Option<String>) -> laravel::Result<()>
             .cloned()
             .unwrap_or_else(|| json!(defaults));
         let was_manual = previous.as_ref().is_some_and(|v| v["manual"] == true);
+        let context = json!({"item":item,"party":party,"date":date});
+        let prior_context = previous.as_ref().and_then(|v| v.get("prior_context"));
+        let changed_context = prior_context.is_some_and(|v| v != &context);
+        if was_manual && (changed_context || before != json!(r.spec.taxes)) && r.spec.reason.trim().is_empty() {
+            invalid!(data=>lang::get!("Tax changes require permission and a reason."));
+        }
         if (r.spec.manual || was_manual)
-            && (before != json!(r.spec.taxes)
+            && (changed_context
+                || before != json!(r.spec.taxes)
                 || previous
                     .as_ref()
                     .is_none_or(|v| v["reason"] != r.spec.reason || v["manual"] != r.spec.manual))
         {
-            AccessEvent::record(&format!("#{}",actor.id),"tax.override",&format!("{side}:{id}"),json!({"line":saved,"from":before,"taxes":r.spec.taxes,"defaults":defaults,"reason":r.spec.reason,"previous_reason":previous.as_ref().and_then(|v|v.get("reason")),"manual":r.spec.manual})).await?;
+            AccessEvent::record(&format!("#{}",actor.id),"tax.override",&format!("{side}:{id}"),json!({"line":saved,"before_context":prior_context,"context":context,"from":before,"taxes":r.spec.taxes,"defaults":defaults,"reason":r.spec.reason,"previous_reason":previous.as_ref().and_then(|v|v.get("reason")),"manual":r.spec.manual})).await?;
         }
     }
     for k in old.into_keys() {
@@ -367,13 +451,19 @@ pub async fn totals(side: &str) -> laravel::Result<std::collections::HashMap<u64
 
 pub async fn check_approval(side: &str, id: u64, day: Date) -> laravel::Result<()> {
     let (enabled, flat) = taxes::mode().await?;
+    let sale = side == "sale";
+    db::query!("LOCK TABLE operating_policies IN SHARE MODE")
+        .statement()
+        .await?;
+    let party=db::query!("SELECT entity_id FROM sales_orders WHERE {sale} AND id={id} UNION ALL SELECT entity_id FROM purchase_orders WHERE NOT {sale} AND id={id}").scalar::<u64>().await?;
+    let selection = super::policies::value(taxes::selection_key(sale), party).await?;
     let rows = db::query!(
-        "SELECT coalesce(spec,jsonb_build_object())::text FROM line_details WHERE side={side} AND parent={id}"
+        "SELECT coalesce(d.spec,jsonb_build_object())::text,l.inventory_item_id FROM line_details d JOIN trade_lines l USING(side,id) WHERE d.side={side} AND d.parent={id}"
     )
-    .select_as::<String>()
+    .select_as::<(String,u64)>()
     .await?;
     let all = taxes::catalog().await?;
-    for raw in rows {
+    for (raw, item) in rows {
         let value: Value = serde_json::from_str(&raw)?;
         if (value["detailed"].as_bool().unwrap_or(false) != enabled)
             || (value.get("legacy").is_some() && value["legacy"] != json!(flat))
@@ -382,6 +472,12 @@ pub async fn check_approval(side: &str, id: u64, day: Date) -> laravel::Result<(
         }
         if enabled {
             let spec: Spec = taxes::decode(&raw)?;
+            if value["tax_selection"].as_str().unwrap_or("flexible") != selection
+                || selection == "automatic"
+                    && defaults(side, item, party.ok_or_else(|| laravel::abort(404))?).await?.2 != spec.taxes
+            {
+                invalid!(status=>lang::get!("Use the order editor to change lines."));
+            }
             components(&all, &spec.taxes, side, day)?;
         }
     }

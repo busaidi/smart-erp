@@ -52,6 +52,18 @@ async fn lines(id: u64) -> laravel::Result<Vec<JournalEntryLine>> {
         .await
 }
 
+// A new preparation supersedes the last one. Unapproved reviews expire at Muscat midnight.
+async fn pending_opening(id: u64) -> laravel::Result<bool> {
+    Ok(db::query!(
+        "SELECT EXISTS(SELECT 1 FROM opening_reviews
+            WHERE id=(SELECT max(id) FROM opening_reviews) AND journal={id}
+            AND approved IS NULL AND cutover=(now() AT TIME ZONE 'Asia/Muscat')::date)"
+    )
+    .scalar::<bool>()
+    .await?
+    .unwrap_or(false))
+}
+
 async fn page(entry: Option<JournalEntry>, review: bool) -> laravel::Result<Page> {
     let accounts = Account::query()
         .filter(Account::is_group.eq(false))
@@ -73,9 +85,14 @@ async fn page(entry: Option<JournalEntry>, review: bool) -> laravel::Result<Page
         LEFT JOIN trade_lines l ON l.id=coalesce(d.sale_id,d.purchase_id) AND l.side=CASE WHEN d.sale_id IS NULL THEN 'purchase' ELSE 'sale' END
         LEFT JOIN inventory_movements m ON s.source_kind='movement' AND s.source_id=m.id
         WHERE s.journal_id={journal}").scalar::<String>().await?;
+    let opening_pending = match &entry {
+        Some(e) if e.status == "draft" && source.is_none() => pending_opening(e.id).await?,
+        _ => false,
+    };
+    let review = review || source.is_some();
     Ok(inertia::render(
         "Apps/Accounting/EntryForm",
-        props! {entry,accounts,lines,review,source},
+        props! {entry,accounts,lines,review,source,opening_pending},
     ))
 }
 
@@ -90,13 +107,19 @@ pub async fn edit(entry: JournalEntry) -> laravel::Result<Page> {
     page(Some(entry), locked).await
 }
 
-async fn lock_draft(id: u64) -> laravel::Result<JournalEntry> {
+async fn lock_draft(id: u64, posting: bool) -> laravel::Result<JournalEntry> {
     let entry = JournalEntry::query()
         .filter(JournalEntry::id.eq(id))
         .lock_for_update()
         .first_or_fail()
         .await?;
-    if entry.status != "draft" {
+    if entry.status != "draft"
+        || !posting
+            && db::query!("SELECT journal_id FROM journal_sources WHERE journal_id={id}")
+                .scalar::<u64>()
+                .await?
+                .is_some()
+    {
         invalid!(status=>lang::get!("Posted journal entries are locked."));
     }
     Ok(entry)
@@ -160,7 +183,7 @@ async fn save(id: Option<u64>, form: EntryForm, actor: u64) -> laravel::Result<R
         let mut obsolete = None;
         check(&form.lines).await?;
         let entry = if let Some(id) = id {
-            let mut entry = lock_draft(id).await?;
+            let mut entry = lock_draft(id, false).await?;
             check_revision(&entry, form.revision)?;
             if upload.is_some() || form.remove_attachment {
                 obsolete = entry.attachment.clone();
@@ -209,7 +232,7 @@ async fn save(id: Option<u64>, form: EntryForm, actor: u64) -> laravel::Result<R
 
 pub async fn destroy(entry: JournalEntry) -> laravel::Result<Redirect> {
     let path = db::transaction(async |_| {
-        let draft = lock_draft(entry.id).await?;
+        let draft = lock_draft(entry.id, false).await?;
         let path = draft.attachment.clone();
         draft.delete().await?;
         Ok(path)
@@ -238,33 +261,48 @@ pub mod posting {
     ) -> laravel::Result<Redirect> {
         let id = entry.id;
         db::transaction(async |_| {
-            let mut draft = lock_draft(id).await?;
-            check_revision(&draft, Some(form.revision))?;
-            crate::http::handlers::settings::ensure_open(draft.entry_date).await?;
-            let rows: Vec<_> = lines(id)
-                .await?
-                .into_iter()
-                .map(|l| Line {
-                    account_id: l.account_id,
-                    description: l.description,
-                    debit: Some(l.debit),
-                    credit: Some(l.credit),
-                })
-                .collect();
-            check(&rows).await?;
-            crate::http::handlers::controls::check("journal", id, actor.id).await?;
-            update!(draft { status: "posted" }).await?;
-            crate::models::AccessEvent::record(
-                &format!("#{}", actor.id),
-                "journal.posted",
-                &format!("journal:{id}"),
-                serde_json::json!({"before":"draft","after":"posted","date":draft.entry_date}),
-            )
-            .await?;
-            Ok(())
+            // Serialize with opening preparation before reading its latest review.
+            db::query!("SELECT id FROM company_settings WHERE id=1 FOR SHARE")
+                .scalar::<u64>()
+                .await?;
+            if pending_opening(id).await? {
+                invalid!(status=>lang::get!("Approve this opening journal through company settings."));
+            }
+            post(id, form.revision, actor.id).await
         })
         .await?;
         Ok(Redirect::to(format!("/accounting/entries/{id}")).with("status", lang::get!("Journal entry posted.")))
+    }
+
+    pub(crate) async fn post(id: u64, revision: i64, actor: u64) -> laravel::Result<()> {
+        let mut draft = lock_draft(id, true).await?;
+        let who = actor;
+        if db::query!("SELECT journal_id FROM journal_sources WHERE journal_id={id} AND posting_mode='independent' AND actor_id={who}").scalar::<u64>().await?.is_some(){
+                invalid!(status=>lang::get!("A different approver is required."));
+            }
+        check_revision(&draft, Some(revision))?;
+        crate::http::handlers::settings::ensure_open(draft.entry_date).await?;
+        let rows: Vec<_> = lines(id)
+            .await?
+            .into_iter()
+            .map(|l| Line {
+                account_id: l.account_id,
+                description: l.description,
+                debit: Some(l.debit),
+                credit: Some(l.credit),
+            })
+            .collect();
+        check(&rows).await?;
+        crate::http::handlers::controls::check("journal", id, actor).await?;
+        update!(draft { status: "posted" }).await?;
+        crate::models::AccessEvent::record(
+            &format!("#{}", actor),
+            "journal.posted",
+            &format!("journal:{id}"),
+            serde_json::json!({"before":"draft","after":"posted","date":draft.entry_date}),
+        )
+        .await?;
+        Ok(())
     }
 }
 

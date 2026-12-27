@@ -52,7 +52,13 @@ Replace `<user-id>` with the numeric ID. The CLI replaces all assignments with o
 
 Permissions from all assigned roles are combined. Granting a write operation also grants view access. Approval controls journal posting and order state changes. Inventory updates include manual movements. Combined reports expose business totals across departments; payroll and inventory valuation require `reports.payroll` and `reports.costs` respectively. The administrator role is fixed; the other built-in roles can be edited. Only unassigned custom roles can be deleted.
 
-Company settings (`/admin/settings`) use OMR with three decimal places. For disabled taxes, leave the flat rate empty and keep line taxes off. `accounting.periods` grants access to fiscal period controls only; company settings, branches and default accounts require an administrator. Periods are open by default. Closing a calendar year blocks journal posting in all twelve months. Reopening it preserves individual month closures. See [the implementation tracker](docs/plans/ERP_ROADMAP.md).
+Company settings (`/admin/settings`) use OMR with three decimal places. For disabled taxes, leave the flat rate empty and keep line taxes off. `accounting.periods` grants access to fiscal period controls only; company settings, branches and default accounts require an administrator. Periods are open by default. Before any posted journals or fiscal periods, an administrator can select the first fiscal month and require explicit opening. Closing a fiscal year blocks journal posting in all twelve months. Reopening it preserves individual month closures. See [the implementation tracker](docs/plans/ERP_ROADMAP.md).
+
+### Operating policies
+
+At `/admin/settings/policies`, choose a policy, scope, effective date and reason. An explicit customer or supplier setting takes precedence over the company setting for the available overrides. Restore inheritance to resume the company policy. Zero remains an explicit value. Approved orders retain their commercial terms. The current credit limit is checked under a customer lock at confirmation and checked again when invoicing under receivables-only rules.
+
+Month closing defaults to manual. For scheduled closing, run Laravel’s `schedule:run` every minute. The hourly `finance:close-month` command checks the previous month on the first day in Muscat, using the manual reconciliation and pending journal checks. It skips closed periods and previously closed months reopened by an operator. If checks still fail at the end of the day, resolve them and close manually.
 
 ### Stock control
 
@@ -60,13 +66,13 @@ Use `/inventory` to add warehouses to existing branches. The first warehouse rec
 
 Choose the smallest base unit used in orders. A movement of 0.125 kg converts exactly to 125 g when the alternate unit contains 1,000 base units. Enter each serial on a separate line. A batch keeps the same expiry date across warehouses. Expired batches cannot be reserved or sold.
 
-Confirming a sale reserves stock at the selected location. Cancelling releases it. Enter allocated freight and duties on each purchase line before approval. Receipts update the company-wide moving average; transfers leave it unchanged. `inventory.update` allows transfers and count submissions. `inventory.approve` authorizes adjustments. Recount if the balance changes before approval.
+By default, confirming a sale reserves stock at the selected location. Warehouse policies also support timed holds and allocation at dispatch. Cancelling releases it. Enter allocated freight and duties on each purchase line before approval. Receipts update the company-wide moving average; transfers leave it unchanged. `inventory.update` allows transfers and count submissions. `inventory.approve` authorizes adjustments. Recount if the balance changes before approval.
 
 ### Quotes, orders and billing
 
 Create a draft order and add lines. Save a quotation on a sales draft, or record a request and competing supplier bids on a purchase draft. Once proposals exist, use the acceptance button on the selected quotation or bid. The system checks that the lines still match the snapshot and keeps the original line IDs. Accepting a bid copies that supplier and its prices to the order.
 
-Enter items directly on the order. On approval, use **Invoice selected lines** to bill multiple quantities together. Set a line to zero to skip it. Vendor invoice references must be unique per supplier. The issue date uses Muscat time and payment days default to the party's terms. Delivery and receipt remain independent of invoicing. Use the original invoice line for a credit/debit note and the original movement for a physical return. Each historical invoice keeps its ID. Warehouse reports apportion a grouped balance by line value after notes.
+Enter items directly on the order. On approval, use **Invoice selected lines** to bill multiple quantities together. Set a line to zero to skip it. Vendor invoice references must be unique per supplier. The issue date uses Muscat time and payment days default to the party's terms. Billing can precede or follow execution by default. Policies can instead require prior invoicing or prior delivery or receipt. Use the original invoice line for a credit/debit note and the original movement for a physical return. Each historical invoice keeps its ID. Warehouse reports apportion a grouped balance by line value after notes.
 
 ### VAT review
 
@@ -83,17 +89,23 @@ cargo test --locked --test line_taxes
 npm.cmd run build
 powershell -NoProfile -File tests/legacy-invoices.ps1 -Binary $binary -Dump $preUpgradeDump
 powershell -NoProfile -File tests/company-isolation.ps1 -Browser -Binary $binary
+powershell -NoProfile -File tests/company-isolation.ps1 -Suite races -Binary $binary
+powershell -NoProfile -File tests/company-isolation.ps1 -Suite finance -Binary $binary
 ```
 
 Set `$binary` to the absolute path of `smart-erp.exe` and `$preUpgradeDump` to the dump file. The migration comparison checks historical data preservation; the browser journey also verifies the exported VAT worksheet, 100-line invoice pagination and concurrent changes from different sessions.
 
-Credit warnings initially count approved orders and invoices less notes, plus the current draft. Reconcile historical receivables before relying on them for credit decisions. Inventory receipts use the order cost and allocated expenses. Document any supplier invoice price difference for financial review. Printing uses the selected interface language.
+Each browser suite provisions its own temporary database. The races suite exercises concurrent operations. The finance suite activates posting, creates vouchers and checks allocation suggestions.
+
+Credit warnings initially count approved orders and invoices less notes, plus the current draft. Reconcile historical receivables before relying on them for credit decisions. Inventory receipts use the order cost and allocated expenses. Document any supplier invoice price difference for financial review. Invoice language is fixed at issue. The default follows the interface language.
 
 ### Finance review and treasury
 
-`/accounting/treasury` displays billing balances and overdue days. The treasury migration leaves `company_settings.posting_from` null. There is no browser action to enable posting. While pending, the server rejects new treasury vouchers and no inventory or invoice event creates a journal. Existing manual journal controls continue to work.
+`/accounting/treasury` displays billing balances and overdue days. The treasury migration leaves `company_settings.posting_from` null. At `/admin/settings`, one administrator prepares a dated reconciliation with evidence, a recovery owner and an optional opening journal. A second administrator verifies it the same Muscat day. Approval posts the selected opening journal and activates posting once. A changed snapshot requires fresh review. Both administrators must reconcile and acknowledge payslips already issued without posting. Those historical runs remain outside the payment workflow. While pending, the server rejects new treasury vouchers and no inventory or invoice event creates a journal. Existing manual journal controls continue to work.
 
 The integration tests in `tests/treasury.rs` use isolated accounts. They are not opening entries for the local company. Before a cutover, finance must reconcile the general ledger and the opening balances, verify each mapping, decide how to account for outstanding orders and invoices, and approve the date. Changing the date alone does not reconcile or backfill history.
+
+Movement, invoice and payroll accrual policies can create linked drafts requiring posting by accounting or an independent approver. Clear pending journals before paying or closing. Payment suggestions can prioritize the oldest due or issue date. Check allocations and the unallocated remainder before saving. Bank statement search filters by account, signed amount, reference and a date window. Confirm the match manually.
 
 Additional banks and cash accounts can be mapped to distinct asset accounts in company settings. A bank match requires a unique reference within that bank and a signed amount. Bank transfers are matched on each side independently. Advances remain unallocated on the party account until assigned. Reversing an unmatched voucher releases its allocations and retains the original journal.
 
@@ -109,17 +121,17 @@ At `/work`, administrators can set approval limits and assign individual warehou
 
 ### Reporting
 
-`/reports` is an all-time summary. `/reports/activity` compares the selected Muscat calendar dates with an equal number of immediately preceding days. It uses order prices for physical deliveries and returns, and mapped sales and cost journals for posted profit. Vouchers have no location, so selecting a branch or a warehouse excludes cash figures. A party filter excludes stock-wide statistics. Aging uses today's open invoices. Turnover uses net units sold divided by mean opening and closing units reconstructed from current quantities and recorded movements. Avoid periods before reliable movement history.
+`/reports` is an all-time summary. `/reports/activity` compares the selected Muscat calendar dates with an equal number of immediately preceding days or the corresponding prior-year period. It uses order prices for physical deliveries and returns, and mapped sales and cost journals for posted profit. Vouchers have no location, so selecting a branch or a warehouse excludes cash figures. A party filter excludes stock-wide statistics. Aging uses today's open invoices. Turnover uses net units sold divided by mean opening and closing units reconstructed from current quantities and recorded movements. Avoid periods before reliable movement history.
 
 Excel and print previews use the same filters and permissions with a 50,000-row limit. The audit event records preparation, not whether the user saved the file. PDF output uses the browser print dialog.
 
 ### People and payroll
 
-From Employees, open `/employees/payroll`. A member with `employees.update` can maintain one current contract per employee and a daily record with the shift, attendance, total minutes including overtime, and leave. Leave is counted in full days against the contract entitlement. Only an administrator can link a login to an employee. Set that link before saving a payroll line. A private slip retains the intended recipient recorded at approval.
+From Employees, open `/employees/payroll`. A member with `employees.update` can maintain one current contract per employee and a daily record with the shift, attendance, total minutes including overtime, and leave. Renewing a contract archives the expired term. Shifts can span midnight. Leave defaults to full days and can use half-days or hours. Only an administrator can link a login to an employee. Set that link before saving a payroll line. A private slip retains the intended recipient recorded at approval.
 
-`employees.payroll` permits preparing the monthly figures and `employees.approve` permits reviewing, returning to draft and approving. These permissions expose all payroll lines. `/payslips` only shows the signed-in recipient's issued slips. Basic pay is prefilled from the employee record. Enter approved allowances, overtime pay, end-of-service benefit, deductions, advance recovery and withholding manually. Attendance is informational. No statutory rates are assumed.
+`employees.payroll` permits preparing the monthly figures and `employees.approve` permits reviewing, returning to draft and approving. These permissions expose all payroll lines. `/payslips` only shows the signed-in recipient's issued slips. Basic pay is prefilled from the employee record. Enter approved allowances, overtime pay, end-of-service benefit, deductions, advance recovery and withholding manually. In attendance mode the system calculates basic pay and overtime from recorded minutes and hourly rates. Mixed mode calculates only overtime. No statutory rates are assumed.
 
-While posting is disabled, approval issues slips only. It cannot be used to pay or automatically backfill historical months. In a finance-approved instance, approval accrues the month on its first day. Gross pay less deductions debits wages; net pay, advance recovery and withholding credit their respective accounts. Recording payment also requires `accounting.approve` and debits payroll payable against the selected bank or cash account. This records one payment for the whole run and does not contact a bank. Payroll vouchers cannot be reversed independently from treasury.
+While posting is disabled, approval issues slips only. It cannot be used to pay or automatically backfill historical months. In a finance-approved instance, approval accrues payroll on the selected date in the month. Gross pay less deductions debits wages; net pay, advance recovery and withholding credit their respective accounts. Recording payment also requires `accounting.approve` and debits payroll payable against the selected bank or cash account. Each full or partial payment records a voucher. No bank is contacted. Payroll vouchers cannot be reversed independently from treasury.
 
 The isolated browser test runs with Chrome and `playwright-core` using `powershell -NoProfile -ExecutionPolicy Bypass -File tests/company-isolation.ps1 -Browser -Binary <absolute-path-to-exe>` after building frontend assets. It creates a temporary local company, signs in with the seeded administrator and removes its database and login after the test.
 

@@ -6,10 +6,14 @@ import { primaryButton, secondaryButton } from '../public/buttons';
 import { cardClass, fieldClass } from './styles';
 
 import InvoiceBatch, { InvoicePrint } from './InvoiceBatch';
+import type { SharedProps } from '../../types';
 import type { Editor } from './OrderLines';
 export type Doc = {
+    installments: { due: string; amount: string }[] | null;
+    document_language: 'ar' | 'en' | 'bilingual' | null;
     classification: string;
     header_id: number | null;
+    invoice_number: string | null;
     supplier_ref: string | null;
     tax_date: string;
     breakdown:
@@ -41,6 +45,7 @@ export type Doc = {
     product: string;
     original_id: number | null;
     movement_id: number | null;
+    delivery_id: number | null;
     net: number;
     tax: number;
     price: number;
@@ -51,11 +56,14 @@ export type Doc = {
     reason: string | null;
 };
 type Offers = {
+    minimum: number;
+    threshold: string | null;
     proposals: {
         id: number;
         reference: string;
         kind: 'request' | 'quote' | 'bid';
         party: string;
+        party_id: number;
         accepted: boolean;
         lines: {
             id: number;
@@ -69,14 +77,57 @@ type Offers = {
     vendors: [number, string][];
     prices: [string, number, string][];
 };
+export type TradeTerms = {
+    timing: 'either' | 'before_execution' | 'after_execution';
+    execution: 'partial' | 'line' | 'order';
+    invoice: 'partial' | 'line' | 'order' | 'delivery';
+    deliveries: Record<number, Record<number, number>>;
+    lines: Record<number, { execution: number; invoice: number }>;
+    can_finish: boolean;
+    month_end: boolean;
+    variance: string;
+    tax_review: boolean;
+    tolerance: string;
+};
+
 type Billing = {
+    reviews: {
+        id: number;
+        by: string;
+        actor_id: number;
+        date: string;
+        reference: string;
+        lines: {
+            line: number;
+            delivery_id?: number | null;
+            name: string;
+            quantity: number;
+            order_price: string;
+            price: string;
+            order_taxes: number[];
+            taxes: number[];
+            net: string;
+            tax: string;
+            reason: string | null;
+        }[];
+    }[];
+    dual: boolean;
+    reviewer: [string, number | null, string | null, string | null] | null;
+    terms: TradeTerms;
     editor: Editor;
     documents: Doc[];
     movements: [number, number, number][];
     warning: boolean;
+    credit_excess: string | null;
+    credit_risk: boolean;
+    review_invoice_credit: boolean;
+    credit_mode: string | null;
     rate: string;
     offers: Offers;
 };
+export function useTradeTerms() {
+    return usePage<{ billing: Billing }>().props.billing.terms;
+}
 export function useSaleOffers() {
     return usePage<{ billing: Billing }>().props.billing.offers;
 }
@@ -89,6 +140,7 @@ type Props = {
 };
 
 export default function TradeDocuments({ order, items, sale, approve, needsQuote = false }: Props) {
+    const user = usePage<SharedProps>().props.auth.user;
     const { billing, errors } = usePage<{ billing: Billing }>().props;
     const ar = useLocale() === 'ar';
     const t = (a: string, b: string) => (ar ? a : b);
@@ -103,7 +155,24 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
     const active = !['draft', 'cancelled'].includes(order.status);
     const draft = order.status === 'draft';
     const edit = usePermission(sale ? 'sales.update' : 'purchases.update');
-    const { proposals, vendors } = billing.offers;
+    const { proposals, vendors, minimum } = billing.offers;
+    const { terms, editor } = billing;
+    const manual = editor.rows.filter((row) => row.spec?.manual);
+    const taxNames = (ids: number[]) =>
+        ids.map((id) => editor.taxes.find((tax) => tax.id === id)?.code ?? id).join(' + ') || '—';
+    const mode = {
+        partial: t('جزئي', 'Partial'),
+        line: t('بند كامل', 'Entire line'),
+        order: t('أمر كامل', 'Entire order'),
+        delivery: sale
+            ? t('فاتورة لكل تسليم', 'One invoice per delivery')
+            : t('فاتورة لكل استلام', 'One invoice per receipt'),
+    };
+    const timing = {
+        either: t('الفوترة قبل التنفيذ أو بعده', 'Invoice before or after fulfilment'),
+        before_execution: t('الفاتورة مطلوبة قبل التنفيذ', 'Invoice before fulfilment'),
+        after_execution: t('الفوترة بعد التنفيذ فقط', 'Invoice after fulfilment only'),
+    };
     const names = {
         quote: t('عرض سعر', 'Quotation'),
         request: t('طلب شراء', 'Purchase request'),
@@ -112,6 +181,7 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
     function action(line: number, kind: keyof typeof labels, expected: number, remaining: number, original?: number) {
         if (!approve || remaining <= 0) return null;
         const delivery = kind === 'delivery';
+        const full = delivery ? terms.execution === 'line' : kind === 'invoice' && terms.invoice === 'line';
         return (
             <details className="my-2">
                 <summary className="cursor-pointer underline">
@@ -133,7 +203,16 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
                     )}
                     <label>
                         {t('الكمية', 'Quantity')}
-                        <input className={fieldClass} name="quantity" type="number" min={1} max={remaining} required />
+                        <input
+                            className={fieldClass}
+                            name="quantity"
+                            type="number"
+                            min={full ? remaining : 1}
+                            max={remaining}
+                            defaultValue={full ? remaining : undefined}
+                            readOnly={full}
+                            required
+                        />
                     </label>
                     {kind === 'invoice' && (
                         <>
@@ -160,6 +239,12 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
                             </span>
                         </>
                     )}
+                    {kind === 'invoice' && billing.review_invoice_credit && (
+                        <label>
+                            {t('سبب الاستثناء الائتماني عند التجاوز', 'Credit exception reason if over limit')}
+                            <input className={fieldClass} name="credit_reason" maxLength={200} />
+                        </label>
+                    )}
                     {!delivery && (kind !== 'invoice' || !sale) && (
                         <label>
                             {t('سبب الفرق أو الرد', 'Difference or reversal reason')}
@@ -175,12 +260,79 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
     }
     return (
         <>
-            {billing.warning && (
+            {billing.credit_risk && (
                 <p role="alert" className="mt-5 text-amber-700">
                     {t(
-                        'تجاوزت قيمة الطلبات والفواتير حد الائتمان. يمكنك المتابعة.',
-                        'Order and invoice exposure exceeds the credit limit. You may proceed.',
+                        'قد تتجاوز الفواتير المتبقية حد الائتمان. راجع التحصيل أو حد العميل مع المالية قبل التسليم. يُفحص رصيد الذمم مجددًا عند إصدار الفاتورة.',
+                        'Outstanding orders may exceed the credit limit when invoiced. Check collections or the limit with finance before delivery. Receivables are checked again at invoicing.',
                     )}
+                </p>
+            )}
+            {billing.warning && (
+                <p role="alert" className="mt-5 text-amber-700">
+                    {billing.credit_excess && (
+                        <>
+                            <span>
+                                {t('مبلغ التجاوز', 'Excess')} <bdi>{billing.credit_excess} OMR</bdi>
+                            </span>{' '}
+                            ·{' '}
+                        </>
+                    )}
+                    {billing.credit_mode === 'block'
+                        ? t('تجاوز حد الائتمان يمنع التأكيد.', 'Credit limit exceeded. Confirmation is blocked.')
+                        : billing.credit_mode === 'review'
+                          ? t(
+                                'يتطلب التجاوز موافقًا مستقلًا وسببًا ضمن سقف الاستثناء.',
+                                'An independent approver must justify an exception within the configured cap.',
+                            )
+                          : t('تجاوز حد الائتمان. يمكنك المتابعة.', 'Credit limit exceeded. You may proceed.')}
+                </p>
+            )}
+            {draft && billing.dual && items.length > 0 && (
+                <section className={`${cardClass} mt-5 space-y-3 p-5 text-sm`}>
+                    <h2 className="text-base font-semibold">{t('المراجعة المستقلة', 'Independent review')}</h2>
+                    <p>
+                        {t(
+                            'عند بلوغ حد الموافقة، يراجع الأمر شخص ثم يعتمده آخر، وكلاهما غير المنشئ. عند غياب الحد تسري المراجعة على كل الأوامر.',
+                            'At or above the limit, a reviewer and a separate approver must both be independent of the creator. Without a limit, review applies to all orders.',
+                        )}
+                    </p>
+                    {billing.reviewer && (
+                        <p>
+                            {t('آخر مراجعة', 'Last review')} · <bdi>{billing.reviewer[0]}</bdi>{' '}
+                            {billing.reviewer[1] && <bdi>#{billing.reviewer[1]}</bdi>} ·{' '}
+                            {t('أعد المراجعة بعد التعديلات.', 'Review again after changes.')}
+                        </p>
+                    )}
+                    {approve && (
+                        <Form
+                            method="post"
+                            action={`${base}/status`}
+                            className="flex flex-wrap gap-2"
+                            disableWhileProcessing
+                        >
+                            {!proposals.length && !needsQuote && (
+                                <button name="status" value="review" className={secondaryButton}>
+                                    {t('تسجيل المراجعة', 'Record review')}
+                                </button>
+                            )}
+                            {billing.reviewer && (
+                                <button name="status" value="withdraw" className={secondaryButton}>
+                                    {t('سحب المراجعة وإعادة الأمر للمسودة', 'Withdraw review and return to draft')}
+                                </button>
+                            )}
+                        </Form>
+                    )}
+                </section>
+            )}
+            {draft && !sale && minimum > 0 && (
+                <p className="mt-4 text-sm text-muted">
+                    {t(
+                        'الحد الأدنى لعروض موردين مختلفين للمورد الحالي',
+                        'Minimum distinct bids for the current supplier',
+                    )}{' '}
+                    {minimum} · {t('من مبلغ', 'From amount')} <bdi>{billing.offers.threshold} OMR</bdi>{' '}
+                    {t('تُراجع شروط المورد المختار عند الاعتماد.', 'The selected supplier’s terms apply at approval.')}
                 </p>
             )}
             {(proposals.length > 0 || (draft && items.length > 0 && edit)) && (
@@ -277,9 +429,88 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
                             ))}
                             {approve && draft && p.kind !== 'request' && (
                                 <Form disableWhileProcessing method="post" action={`${base}/status`}>
+                                    {sale && billing.credit_mode === 'review' && (
+                                        <label className="block">
+                                            {t('سبب الاستثناء الائتماني', 'Credit exception reason')}
+                                            <input
+                                                name="credit_reason"
+                                                maxLength={200}
+                                                required
+                                                className={fieldClass}
+                                            />
+                                        </label>
+                                    )}
                                     <input type="hidden" name="proposal_id" value={p.id} />
-                                    <input type="hidden" name="status" value={sale ? 'confirmed' : 'ordered'} />
+                                    {!sale && p.party_id !== order.entity_id && manual.length > 0 && (
+                                        <fieldset className="mb-3 space-y-2 rounded-lg bg-ink/5 p-3">
+                                            <legend>
+                                                {t(
+                                                    'تغيّر المورد، راجع الضرائب اليدوية',
+                                                    'Review manual taxes for the new supplier',
+                                                )}
+                                            </legend>
+                                            {manual.map((row) => {
+                                                const product = editor.items.find((item) => item.id === row.item);
+                                                const ids =
+                                                    product?.taxes.map(
+                                                        (id) =>
+                                                            editor.maps.find(
+                                                                ([who, from]) => who === p.party_id && from === id,
+                                                            )?.[2] ?? id,
+                                                    ) ?? [];
+                                                return (
+                                                    <p key={row.id}>
+                                                        {product?.name} · {t('الحالي', 'Current')}{' '}
+                                                        <bdi>{taxNames(row.spec.taxes)}</bdi> ·{' '}
+                                                        {t('المقترح', 'Proposed')} <bdi>{taxNames(ids)}</bdi>
+                                                    </p>
+                                                );
+                                            })}
+                                            <label className="block">
+                                                {t('قرار الضرائب', 'Tax decision')}
+                                                <select
+                                                    required
+                                                    defaultValue={
+                                                        billing.reviewer?.[1] === p.id
+                                                            ? (billing.reviewer[2] ?? '')
+                                                            : ''
+                                                    }
+                                                    name="tax_choice"
+                                                    className={fieldClass}
+                                                >
+                                                    <option value="">{t('اختر', 'Select')}</option>
+                                                    <option value="reset">
+                                                        {t('تطبيق قواعد المورد', 'Apply supplier rules')}
+                                                    </option>
+                                                    <option value="keep">
+                                                        {t('إبقاء الاختيار اليدوي', 'Keep manual selection')}
+                                                    </option>
+                                                </select>
+                                            </label>
+                                            <label className="block">
+                                                {t('سبب القرار', 'Decision reason')}
+                                                <input
+                                                    name="tax_reason"
+                                                    defaultValue={
+                                                        billing.reviewer?.[1] === p.id
+                                                            ? (billing.reviewer[3] ?? '')
+                                                            : ''
+                                                    }
+                                                    className={fieldClass}
+                                                    required
+                                                    maxLength={250}
+                                                />
+                                            </label>
+                                        </fieldset>
+                                    )}
+                                    {billing.dual && (
+                                        <button className={secondaryButton} name="status" value="review">
+                                            {t('تسجيل مراجعة العرض', 'Review proposal')}
+                                        </button>
+                                    )}
                                     <button
+                                        name="status"
+                                        value={sale ? 'confirmed' : 'ordered'}
                                         className={
                                             sale ? primaryButton + ' min-h-10 w-full sm:w-auto' : secondaryButton
                                         }
@@ -297,14 +528,144 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
                     <h2 className="text-lg font-semibold">
                         {labels.delivery} · {t('الفواتير والمرتجعات', 'Billing and returns')}
                     </h2>
+                    <div className="space-y-1 text-muted">
+                        <p>
+                            {timing[terms.timing]} · {labels.delivery} {mode[terms.execution]} ·{' '}
+                            {t('الفوترة', 'Billing')} {mode[terms.invoice]}
+                        </p>
+                        {editor.agreed_due && (
+                            <p>
+                                {t('الاستحقاق المتفق عليه', 'Agreed due date')} <bdi>{editor.agreed_due}</bdi>
+                            </p>
+                        )}
+                        {editor.installments.length > 0 && (
+                            <p>
+                                {t('أقساط الفاتورة', 'Installments')} ·{' '}
+                                <bdi>
+                                    {editor.installments
+                                        .map((part) => part.due + ' (' + part.percent + '%)')
+                                        .join(' · ')}
+                                </bdi>
+                            </p>
+                        )}
+                        {terms.month_end &&
+                            !editor.installments.length &&
+                            !editor.agreed_due &&
+                            editor.terms === null && (
+                                <p>{t('الاستحقاق في نهاية شهر الإصدار', 'Due at the end of the issue month')}</p>
+                            )}
+                        {terms.tax_review && (
+                            <p>
+                                {t(
+                                    'تعديل ضريبة الفاتورة يتطلب مراجعة مستقلة',
+                                    'Invoice tax changes need independent review',
+                                )}
+                            </p>
+                        )}
+                        {terms.variance === 'review' && (
+                            <p>
+                                {t(
+                                    'تعديل سعر المورد يتطلب مراجعة مستقلة',
+                                    'Supplier price changes need independent review',
+                                )}
+                            </p>
+                        )}
+                        {!sale && !['reason', 'review'].includes(terms.variance) && (
+                            <p>
+                                {terms.variance === 'exact' ? (
+                                    t('سعر الوحدة مطابق للأمر', 'Unit price must match the order')
+                                ) : (
+                                    <>
+                                        {t('أقصى فرق لسعر الوحدة', 'Maximum unit price variance')}{' '}
+                                        <bdi>
+                                            {terms.tolerance}
+                                            {terms.variance === 'percent' ? '%' : ' OMR'}
+                                        </bdi>
+                                    </>
+                                )}
+                            </p>
+                        )}
+                    </div>
                     {Object.entries(errors).map(([key, value]) => (
                         <p role="alert" key={key} className="text-red-700">
                             {String(value)}
                         </p>
                     ))}
-                    {approve && (
+                    {billing.reviews.map((review) => (
+                        <article key={review.id} className="space-y-3 rounded-lg border border-ink/15 p-4">
+                            <h3 className="font-bold">
+                                {t('بانتظار مراجعة فاتورة المورد', 'Pending supplier invoice review')} ·{' '}
+                                <bdi>{review.reference}</bdi>
+                                {review.lines[0]?.delivery_id && (
+                                    <>
+                                        {' '}
+                                        · {t('الاستلام', 'Receipt')} <bdi>#{review.lines[0].delivery_id}</bdi>
+                                    </>
+                                )}
+                            </h3>
+                            <p>
+                                {review.by} · {t('تاريخ الضريبة', 'Tax date')} <bdi>{review.date}</bdi>
+                            </p>
+                            {review.lines.map((line) => (
+                                <div key={line.line} className="space-y-1 border-t border-ink/10 pt-2">
+                                    <p className="font-semibold">
+                                        {line.name} × {line.quantity}
+                                    </p>
+                                    <p>
+                                        {t('الأمر', 'Order')}{' '}
+                                        <bdi>
+                                            {line.order_price} · {taxNames(line.order_taxes)}
+                                        </bdi>{' '}
+                                        / {t('الفاتورة', 'Invoice')}{' '}
+                                        <bdi>
+                                            {line.price} · {taxNames(line.taxes)}
+                                        </bdi>
+                                    </p>
+                                    <p>
+                                        {t('الصافي', 'Net')} <bdi>{line.net}</bdi> · {t('الضريبة', 'Tax')}{' '}
+                                        <bdi>{line.tax}</bdi>
+                                    </p>
+                                    {line.reason && (
+                                        <p>
+                                            {t('السبب', 'Reason')} · {line.reason}
+                                        </p>
+                                    )}
+                                </div>
+                            ))}
+                            {approve && (
+                                <Form
+                                    action={base + '/invoice-reviews'}
+                                    method="post"
+                                    options={{ preserveScroll: true }}
+                                    className="flex flex-wrap gap-2"
+                                >
+                                    <input type="hidden" name="review_id" value={review.id} />
+                                    {user?.id !== review.actor_id && (
+                                        <button name="action" value="approve" className={primaryButton}>
+                                            {t('اعتماد وإصدار', 'Approve and issue')}
+                                        </button>
+                                    )}
+                                    <button name="action" value="reject" className={secondaryButton}>
+                                        {user?.id === review.actor_id
+                                            ? t('سحب الطلب', 'Withdraw request')
+                                            : t('رفض الفاتورة', 'Reject invoice')}
+                                    </button>
+                                </Form>
+                            )}
+                        </article>
+                    ))}
+                    {approve && editor.issue.stage === 'drafts' && (
+                        <p className="text-muted">
+                            {t(
+                                'إصدار الفواتير الجديدة متوقف. يمكنك مراجعة المستندات السابقة وطباعتها.',
+                                'New invoices are paused. Existing documents remain available to review and print.',
+                            )}
+                        </p>
+                    )}
+                    {approve && editor.issue.stage !== 'drafts' && (
                         <InvoiceBatch
-                            key={`${order.id}:${billing.documents.length}`}
+                            key={`${order.id}:${billing.documents.length}:${billing.movements.length}:${billing.reviews.length}`}
+                            terms={terms}
                             editor={billing.editor}
                             docs={billing.documents}
                             sale={sale}
@@ -323,6 +684,7 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
                     {items.map((line) => {
                         const docs = billing.documents.filter((d) => (d.sale_id ?? d.purchase_id) === line.id);
                         const billed = sum(docs.filter((d) => d.kind === 'invoice'));
+                        const limit = terms.lines[line.id];
                         return (
                             <article key={line.id} className="space-y-3 border-t border-divider pt-4">
                                 <h3 className="font-semibold">
@@ -348,11 +710,19 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
                                         {t('متبقي الفوترة', 'To bill')} {line.quantity - billed}
                                     </span>
                                 </p>
-                                {action(line.id, 'delivery', line.delivered, line.quantity - line.delivered)}
-                                {!billing.editor.enabled &&
+                                <p>
+                                    {t('متاح للتنفيذ الآن', 'Available to fulfil now')} {limit.execution} ·{' '}
+                                    {t('متاح للفوترة الآن', 'Available to bill now')} {limit.invoice}
+                                </p>
+                                {terms.execution !== 'order' &&
+                                    action(line.id, 'delivery', line.delivered, limit.execution)}
+                                {editor.issue.stage !== 'drafts' &&
+                                    !billing.editor.enabled &&
                                     sale &&
                                     !billing.editor.rows.find((r) => r.id === line.id)?.spec &&
-                                    action(line.id, 'invoice', billed, line.quantity - billed)}
+                                    terms.invoice !== 'order' &&
+                                    terms.invoice !== 'delivery' &&
+                                    action(line.id, 'invoice', billed, limit.invoice)}
                                 {billing.movements
                                     .filter((m) => m[1] === line.id)
                                     .map(([id, , qty]) => {
@@ -370,8 +740,12 @@ export default function TradeDocuments({ order, items, sale, approve, needsQuote
                                         <div key={doc.id} className="border-s-2 border-divider ps-3">
                                             <div id={`doc-${doc.id}`} className="scroll-mt-24 space-y-1">
                                                 <h4 className="font-semibold">
-                                                    {labels[doc.kind]} <bdi dir="ltr">#{doc.header_id ?? doc.id}</bdi> ·{' '}
-                                                    <bdi>{order.order_number}</bdi> · <bdi dir="ltr">{doc.issued}</bdi>
+                                                    {labels[doc.kind]}{' '}
+                                                    <bdi dir="ltr">
+                                                        #{doc.invoice_number ?? doc.header_id ?? doc.id}
+                                                    </bdi>{' '}
+                                                    · <bdi>{order.order_number}</bdi> ·{' '}
+                                                    <bdi dir="ltr">{doc.issued}</bdi>
                                                 </h4>
                                                 <p>
                                                     {doc.company} / {doc.party}

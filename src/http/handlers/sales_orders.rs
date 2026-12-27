@@ -129,9 +129,10 @@ pub async fn create() -> laravel::Result<Page> {
     let last_order = SalesOrder::query().order_by(SalesOrder::id.desc()).first().await?;
     let suggested_number = format!("SO-{:04}", last_order.map(|order| order.id + 1).unwrap_or(1));
 
+    let numbering = super::policies::value("sale_numbers", None).await?;
     Ok(inertia::render(
         "Apps/Sales/Form",
-        props! { order => None::<SalesOrder>, customers, suggested_number,editor,pricing },
+        props! { numbering,order => None::<SalesOrder>, customers, suggested_number,editor,pricing },
     ))
 }
 
@@ -142,9 +143,9 @@ pub async fn store(
     ensure_customer(form.entity_id).await?;
 
     let order = laravel::db::transaction(async |_| {
-        if form.order_number == "AUTO" {
-            form.order_number = super::settings::next_number("SO").await?;
-        }
+        form.order_number =
+            super::settings::order_number("SO", form.order_date, &form.order_number, None, form.data.as_deref())
+                .await?;
         let data = form.data.take();
         let order = create!(SalesOrder { ..form }).await?;
         super::order_lines::save(
@@ -168,7 +169,10 @@ pub async fn store(
     Ok(Redirect::to(format!("/sales/{}", order.id)).with("status", lang::get!("Sales order created successfully.")))
 }
 
-pub async fn show(order: SalesOrder) -> laravel::Result<Page> {
+pub async fn show(
+    laravel::auth::Authenticated(actor): laravel::auth::Authenticated<crate::models::User>,
+    order: SalesOrder,
+) -> laravel::Result<Page> {
     let order = SalesOrder::query()
         .filter(SalesOrder::id.eq(order.id))
         .with(SalesOrder::entity)
@@ -189,7 +193,13 @@ pub async fn show(order: SalesOrder) -> laravel::Result<Page> {
     } else {
         None
     };
-    let billing = super::billing::summary("sale", order.id, order.entity_id).await?;
+    let billing = super::billing::summary(
+        "sale",
+        order.id,
+        order.entity_id,
+        actor.permissions().await?.contains("accounting.approve"),
+    )
+    .await?;
     let can_delete = deletable(
         &order,
         billing["offers"]["proposals"]
@@ -232,9 +242,10 @@ pub async fn edit(order: SalesOrder) -> laravel::Result<Page> {
 
     let pricing = sales_policy::choices().await?;
     let editor = super::order_lines::editor("sale", order.id).await?;
+    let numbering = super::policies::value("sale_numbers", None).await?;
     Ok(inertia::render(
         "Apps/Sales/Form",
-        props! { order, customers,editor,pricing },
+        props! { numbering,order, customers,editor,pricing },
     ))
 }
 
@@ -254,6 +265,14 @@ pub async fn update(
     laravel::db::transaction(async |_| {
         let mut order = lock_order(order.id).await?;
         ensure_draft(&order)?;
+        form.order_number = super::settings::order_number(
+            "SO",
+            form.order_date,
+            &form.order_number,
+            Some(&order.order_number),
+            None,
+        )
+        .await?;
         ensure_customer(form.entity_id).await?;
 
         super::order_lines::save(

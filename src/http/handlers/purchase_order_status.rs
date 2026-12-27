@@ -1,3 +1,4 @@
+use super::controls::Review;
 use super::stock::{self, Movement};
 use laravel::numeric::Decimal;
 
@@ -13,10 +14,14 @@ use crate::models::{AccessEvent, PurchaseOrder, PurchaseOrderItem, User};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateStatus {
-    #[validate(required, one_of(["ordered", "received", "cancelled"]), label = "status")]
+    #[validate(required, one_of(["review","withdraw","ordered", "received", "cancelled"]), label = "status")]
     status: String,
     line_id: Option<u64>,
     proposal_id: Option<u64>,
+    #[validate(one_of(["keep","reset"]))]
+    tax_choice: Option<String>,
+    #[validate(max_length(250))]
+    tax_reason: Option<String>,
     quantity: Option<i64>,
     expected: Option<i64>,
 }
@@ -33,8 +38,15 @@ pub async fn update(
         let before = order.status.clone();
 
         let message = match (order.status.as_str(), form.status.as_str()) {
+            ("draft", "review" | "withdraw") => {
+                let review=Review::capture("purchase",order.id,form.proposal_id,form.tax_choice.as_deref(),form.tax_reason.as_deref()).await?;
+                Review::record("purchase",order.id,actor.id,review,form.status=="withdraw").await?;
+                return Ok(lang::get!("Order review updated."));
+            }
             ("draft", "ordered") => {
+                let review=Review::capture("purchase",order.id,form.proposal_id,form.tax_choice.as_deref(),form.tax_reason.as_deref()).await?;
                 super::order_lines::check_approval("purchase",order.id,order.order_date).await?;
+                let bids=super::proposals::matching_bids(order.id).await?;
                 let entity_id=super::proposals::accept("purchase",order.id,order.entity_id,form.proposal_id,actor.id).await?;
                 if form.proposal_id.is_some(){
                     let mut data=super::order_lines::editor("purchase",order.id).await?;
@@ -44,8 +56,19 @@ pub async fn update(
                                 let (code,description,taxes)=super::order_lines::defaults("purchase",row["item"].as_u64().ok_or_else(||laravel::abort(422))?,entity_id).await?;
                                 row["spec"]["code"]=serde_json::json!(code);
                                 row["spec"]["description"]=serde_json::json!(description);
-                                row["spec"]["taxes"]=serde_json::json!(taxes);
-                                row["spec"]["reason"]=serde_json::json!("");
+                                let manual=row["spec"]["manual"]==true;
+                                if manual {
+                                    let Some(reason)=form.tax_reason.as_deref().map(str::trim).filter(|v|!v.is_empty()) else{
+                                        invalid!(status=>lang::get!("Review the manual tax selection before accepting a different supplier."));
+                                    };
+                                    if form.tax_choice.is_none() {
+                                        invalid!(status=>lang::get!("Review the manual tax selection before accepting a different supplier."));
+                                    }
+                                    row["spec"]["reason"]=serde_json::json!(reason);
+                                }
+                                if !manual || form.tax_choice.as_deref()==Some("reset"){
+                                    row["spec"]["taxes"]=serde_json::json!(taxes);
+                                }
                             }
                             row["spec"]["pack"]=serde_json::json!(false);
                         }
@@ -61,7 +84,11 @@ pub async fn update(
                 {
                     invalid!(status => lang::get!("Add at least one line item before approving this order."));
                 }
+                super::proposals::check_minimum(order.id,entity_id,bids).await?;
                 super::controls::check("purchase",order.id,actor.id).await?;
+                Review::enforce("purchase",order.id,actor.id,review).await?;
+                super::policies::freeze(false,order.id,order.entity_id).await?;
+                super::billing::terms::verify_cycle(false,order.id).await?;
                 update!(order { status: "ordered",was_approved:true }).await?;
                 lang::get!("Purchase order marked as ordered successfully.")
             }
@@ -77,17 +104,18 @@ pub async fn update(
                     invalid!(status => lang::get!("Add at least one line item before receiving this order."));
                 }
 
+                let terms=super::billing::terms::Terms::load("purchase", order.id).await?;
+                terms.check_execution(form.line_id, form.quantity)?;
                 let mut complete=true;
-                let mut moved=false;
+                let mut movements=vec![];
                 for mut line in items {
                     let qty=super::billing::portion(line.id,line.quantity,line.delivered,form.line_id,form.quantity,form.expected)?;
                     complete &= line.delivered+qty==line.quantity;
                     if qty==0 {continue;}
-                    moved=true;
                     let mut item = super::inventory_movements::lock_item(line.inventory_item_id).await?;
                     let lid=line.id;
-                    let cost=db::query!("SELECT (coalesce((spec->>'net')::numeric,unit_cost*quantity)+expenses)/quantity FROM purchase_order_items WHERE id={lid}").scalar::<Decimal>().await?.ok_or_else(||laravel::abort(404))?;
-                    stock::apply(
+                    let cost=db::query!("SELECT coalesce((spec->>'net')::numeric/quantity,unit_cost)+freight_part(expenses,delivered,{qty}::bigint,quantity)/{qty}::bigint FROM purchase_order_items WHERE id={lid}").scalar::<Decimal>().await?.ok_or_else(||laravel::abort(404))?;
+                    let movement=stock::apply(
                         &mut item,
                         Movement {
                             actor: actor.id,
@@ -103,9 +131,10 @@ pub async fn update(
                         },
                     )
                     .await?;
+                    movements.push(movement);
                     update!(line{delivered+=qty}).await?;
                 }
-                if !moved {invalid!(status=>lang::get!("Check the remaining quantity."));}
+                terms.record_execution(&movements).await?;
                 if complete {
                     update!(order { status: "received" }).await?;
                     lang::get!("Purchase order received successfully.")

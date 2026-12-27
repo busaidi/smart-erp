@@ -122,7 +122,7 @@ pub async fn destroy(account: Account) -> laravel::Result<Redirect> {
 
 async fn mapped(id: u64) -> laravel::Result<bool> {
     Ok(
-        laravel::db::query!("SELECT EXISTS(SELECT 1 FROM posting_accounts WHERE account_id={id})")
+        laravel::db::query!("SELECT EXISTS(SELECT 1 FROM posting_accounts WHERE account_id={id} UNION ALL SELECT 1 FROM vat_distributions WHERE account_id={id} UNION ALL SELECT 1 FROM vat_allocations WHERE account_id={id})")
             .scalar::<bool>()
             .await?
             == Some(true),

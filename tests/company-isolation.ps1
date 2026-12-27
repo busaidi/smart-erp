@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Binary,[switch]$Browser)
+param([Parameter(Mandatory)][string]$Binary,[switch]$Browser,[ValidateSet("journey","races","finance")][string]$Suite="journey")
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $uri=[uri]((Get-Content "$root\.env" | Where-Object {$_ -match '^DATABASE_URL='}) -replace '^DATABASE_URL=','').Trim('"')
@@ -31,7 +31,7 @@ try {
         $source=$uri.AbsolutePath.TrimStart('/')
         if ((Sql "SELECT has_table_privilege('$db','users','SELECT') OR has_table_privilege('$db','journal_entries','SELECT')" $source) -ne 'f') {throw 'Company login can read the existing company.'}
         'Company isolation verified.'
-        if($Browser){
+        if($Browser -or $Suite -ne 'journey'){
             $env:APP_BASE_PATH=$homeDir
             $env:APP_URL='http://127.0.0.1:8098'
             $env:SERVER_HOST='127.0.0.1'
@@ -49,7 +49,11 @@ try {
                 Remove-Item Env:APP_KEY,Env:APP_PREVIOUS_KEYS -ErrorAction SilentlyContinue
                 Copy-Item $Binary "$homeDir\browser-erp.exe"
                 Copy-Item "$root\public\favicon.ico" "$homeDir\public\favicon.ico"
-                node "$PSScriptRoot\browser.mjs"
+                switch ($Suite) {
+                    'journey' { node "$PSScriptRoot\browser.mjs" }
+                    'races' { node "$PSScriptRoot\races.mjs" }
+                    'finance' { node "$PSScriptRoot\races.mjs" --finance }
+                }
                 if($LASTEXITCODE){throw 'Browser checks failed.'}
             } finally {
                 $env:PGUSER=$login[0]

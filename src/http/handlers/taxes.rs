@@ -1,3 +1,4 @@
+pub(super) mod distributions;
 use crate::models::{AccessEvent, User};
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
@@ -58,6 +59,112 @@ pub async fn mode() -> laravel::Result<(bool, Option<Decimal>)> {
         .ok_or_else(|| laravel::abort(500))
 }
 
+const SUPPORTED: &[&str] = &["standard", "zero", "exempt", "outside", "extra"];
+
+#[derive(Serialize)]
+pub struct IssueRules {
+    stage: String,
+    allowed: Vec<String>,
+    pub selection: String,
+    pub require_approval: bool,
+}
+
+impl IssueRules {
+    pub fn check_batch(&self, count: usize) -> laravel::Result<()> {
+        if self.stage == "drafts" || (self.stage == "single" && count > 1) {
+            invalid!(data=>lang::get!("The current rollout stage does not allow this invoice."));
+        }
+        Ok(())
+    }
+
+    pub async fn check(&self, parts: &[&Tax], enabled: bool, changed: bool, day: Date) -> laravel::Result<Vec<u64>> {
+        if !enabled {
+            if self.require_approval {
+                invalid!(data=>lang::get!("Finance approval is required for each tax code on the tax date."));
+            }
+            return Ok(vec![]);
+        }
+        if changed && self.selection == "automatic" {
+            invalid!(data=>lang::get!("Automatic tax selection is locked."));
+        }
+        if !parts.iter().any(|t| t.category != "extra")
+            || parts
+                .iter()
+                .any(|t| !SUPPORTED.contains(&t.category.as_str()) || !self.allowed.contains(&t.category))
+        {
+            invalid!(data=>lang::get!("Select a supported VAT classification for every line."));
+        }
+        if self.require_approval {
+            let ids = json!(parts.iter().map(|t| t.id).collect::<Vec<_>>()).to_string();
+            let records=db::query!("SELECT id FROM vat_approvals WHERE tax_id IN (SELECT value::bigint FROM jsonb_array_elements_text({ids}::text::jsonb))
+                AND revoked_at IS NULL AND starts<={day} AND (ends IS NULL OR ends>={day}) ORDER BY id")
+                .select_as::<u64>().await?;
+            if records.len() != parts.len() {
+                invalid!(data=>lang::get!("Finance approval is required for each tax code on the tax date."));
+            }
+            return Ok(records);
+        }
+        Ok(vec![])
+    }
+}
+
+pub(super) fn selection_key(sale: bool) -> &'static str {
+    if sale {
+        "sale_tax_selection"
+    } else {
+        "purchase_tax_selection"
+    }
+}
+
+pub(super) async fn selection_settings(sale: bool) -> laravel::Result<Value> {
+    let key = selection_key(sale);
+    let company = super::policies::value(key, None).await?;
+    let overrides = db::query!(
+        "SELECT party,value FROM (
+        SELECT DISTINCT ON (party) party,value FROM operating_policies WHERE key={key} AND party IS NOT NULL
+        AND effective_on<=(now() AT TIME ZONE 'Asia/Muscat')::date ORDER BY party,effective_on DESC,id DESC
+    ) p WHERE value IS NOT NULL ORDER BY party"
+    )
+    .select_as::<(u64, String)>()
+    .await?;
+    Ok(json!({"company":company,"overrides":overrides}))
+}
+
+pub async fn issue_rules(sale: bool, order: u64) -> laravel::Result<IssueRules> {
+    let (stage,require_approval,types) = db::query!("SELECT invoice_stage,require_vat_approval, (CASE WHEN {sale} THEN sale_vat_types ELSE purchase_vat_types END)::text FROM company_settings WHERE id=1 FOR SHARE")
+        .select_as::<(String,bool,String)>().await?.pop().ok_or_else(||laravel::abort(500))?;
+    Ok(IssueRules {
+        require_approval,
+        stage,
+        allowed: serde_json::from_str(&types)?,
+        selection: super::policies::for_order(sale, order, selection_key(sale)).await?,
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+struct Rollout {
+    require_approval: bool,
+    stage: String,
+    sale: Vec<String>,
+    purchase: Vec<String>,
+}
+
+impl Rollout {
+    fn valid(&self) -> bool {
+        matches!(self.stage.as_str(), "drafts" | "single" | "grouped")
+            && [&self.sale, &self.purchase].iter().all(|list| {
+                list.len() <= SUPPORTED.len()
+                    && list.iter().all(|category| SUPPORTED.contains(&category.as_str()))
+                    && list.iter().collect::<std::collections::BTreeSet<_>>().len() == list.len()
+            })
+    }
+}
+
+async fn rollout() -> laravel::Result<Rollout> {
+    let raw=db::query!("SELECT jsonb_build_object('stage',invoice_stage,'require_approval',require_vat_approval,'sale',sale_vat_types,'purchase',purchase_vat_types)::text FROM company_settings WHERE id=1").scalar::<String>().await?.ok_or_else(||laravel::abort(500))?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
 pub async fn mappings() -> laravel::Result<Vec<(u64, u64, u64, String)>> {
     db::query!("WITH history AS MATERIALIZED (SELECT id,details::jsonb info FROM access_events WHERE action='tax.settings' AND target='map')
         SELECT party,source,replacement,coalesce((SELECT info->>'reason' FROM history WHERE info->>'party'=party::text AND info->>'id'=source::text AND info->>'replacement'=replacement::text ORDER BY id DESC LIMIT 1),'')
@@ -74,11 +181,23 @@ pub async fn index() -> laravel::Result<Page> {
         .select_as::<(u64, String)>()
         .await?;
     let maps = mappings().await?;
+    let accounts = db::query!(
+        "SELECT id,code,name,kind FROM accounts WHERE NOT is_group AND kind IN ('asset','liability') ORDER BY code,id"
+    )
+    .select_as::<(u64, String, String, String)>()
+    .await?;
+    let distributions =
+        db::query!("SELECT tax_id,account_id,share::text FROM vat_distributions ORDER BY tax_id,account_id")
+            .select_as::<(u64, u64, String)>()
+            .await?;
+    let rollout = rollout().await?;
+    let templates = super::vat::templates().await?;
+    let approvals:Value=serde_json::from_str(&db::query!("SELECT coalesce(jsonb_agg(to_jsonb(v) ORDER BY v.starts DESC,id DESC),jsonb_build_array())::text FROM vat_approvals v WHERE revoked_at IS NULL").scalar::<String>().await?.ok_or_else(||laravel::abort(500))?)?;
     let missing=db::query!("SELECT i.id,i.name,coalesce(jsonb_array_length(p.sales),0)=0,coalesce(jsonb_array_length(p.purchases),0)=0
         FROM inventory_items i LEFT JOIN material_profiles p ON i.id=p.item WHERE coalesce(jsonb_array_length(p.sales),0)=0 OR coalesce(jsonb_array_length(p.purchases),0)=0 ORDER BY i.name").select_as::<(u64,String,bool,bool)>().await?;
     Ok(inertia::render(
         "Taxes",
-        props! {taxes,enabled,legacy,today,parties,maps,missing},
+        props! {taxes,enabled,legacy,today,parties,maps,missing,rollout,templates,accounts,distributions,approvals},
     ))
 }
 
@@ -169,8 +288,10 @@ pub async fn store(
 #[laravel::input]
 #[validate(authenticated)]
 pub struct Change {
-    #[validate(required,one_of(["enable","disable","archive","map","remove","end"]))]
+    #[validate(required,one_of(["enable","disable","archive","map","remove","end","rollout","template","distribution","approve","revoke"]))]
     action: String,
+    #[validate(max_length(10000))]
+    settings: Option<String>,
     id: Option<u64>,
     party: Option<u64>,
     replacement: Option<u64>,
@@ -184,6 +305,7 @@ pub async fn options(
 ) -> laravel::Result<Redirect> {
     let Change {
         action,
+        settings,
         id,
         party,
         replacement,
@@ -192,17 +314,57 @@ pub async fn options(
     } = form;
     db::transaction(async |_|{
         db::query!("SELECT id FROM company_settings WHERE id=1 FOR UPDATE").scalar::<u64>().await?;
+        if reason.trim().is_empty(){invalid!(data=>lang::get!("Check tax settings and the reason for the change."));}
+        if matches!(action.as_str(),"enable"|"disable"|"approve"|"revoke"|"distribution"|"template"|"rollout") {
+            laravel::abort_unless(actor.permissions().await?.contains("accounting.close_vat"),403)?;
+        }
+        if action=="approve" {
+            return record_approval(id,settings.as_deref().unwrap_or(""),&reason,actor.id).await;
+        }
+        if action=="distribution" {
+            return distributions::save(id,settings.as_deref().unwrap_or(""),&reason,actor.id).await;
+        }
+        if action=="template" {
+            return super::vat::save_template(actor.id, settings.as_deref().unwrap_or(""), &reason).await;
+        }
+        if action=="rollout" {
+            let next:Rollout=decode(settings.as_deref().unwrap_or(""))?;
+            if !next.valid(){invalid!(data=>lang::get!("Check tax settings and the reason for the change."));}
+            if next.stage=="single" && db::query!("SELECT EXISTS (
+                SELECT 1 FROM (
+                    SELECT DISTINCT ON (key,party,greatest(effective_on,(now() AT TIME ZONE 'Asia/Muscat')::date)) value
+                    FROM operating_policies WHERE key IN ('sale_invoice_parts','purchase_invoice_parts')
+                    ORDER BY key,party,greatest(effective_on,(now() AT TIME ZONE 'Asia/Muscat')::date),effective_on DESC,id DESC
+                ) rules WHERE value IN ('order','delivery')
+                UNION ALL SELECT 1 FROM order_policies p JOIN trade_lines l ON p.sale=(l.side='sale') AND p.order_id=l.order_id
+                WHERE p.terms->(CASE WHEN p.sale THEN 'sale_invoice_parts' ELSE 'purchase_invoice_parts' END)->>'value' IN ('order','delivery')
+                    AND EXISTS(SELECT 1 FROM sales_orders s WHERE p.sale AND s.id=p.order_id AND s.status IN ('confirmed','fulfilled')
+                        UNION ALL SELECT 1 FROM purchase_orders o WHERE NOT p.sale AND o.id=p.order_id AND o.status IN ('ordered','received'))
+                    AND l.quantity>coalesce((SELECT sum(d.quantity) FROM trade_documents d WHERE d.kind='invoice' AND
+                        ((p.sale AND d.sale_id=l.id) OR (NOT p.sale AND d.purchase_id=l.id))),0)
+                GROUP BY p.sale,p.order_id HAVING count(*)>1)").scalar::<bool>().await?==Some(true) {
+                invalid!(data=>lang::get!("Complete the entire order in one operation."));
+            }
+            let previous=rollout().await?;
+            let stage=&next.stage;
+            let required=next.require_approval;
+            let sale=json!(next.sale).to_string();
+            let purchase=json!(next.purchase).to_string();
+            db::query!("UPDATE company_settings SET invoice_stage={stage},require_vat_approval={required},sale_vat_types={sale}::text::jsonb,purchase_vat_types={purchase}::text::jsonb WHERE id=1").update().await?;
+            return AccessEvent::record(&format!("#{}",actor.id),"tax.settings","rollout",json!({"before":previous,"after":next,"reason":reason})).await;
+        }
         let changed=match action.as_str(){
             "enable"|"disable"=>{
                 let on=action=="enable";
                 db::query!("UPDATE company_settings SET detailed_vat={on} WHERE id=1 AND detailed_vat<>{on} AND tax_rate IS NULL AND (NOT {on} OR EXISTS(SELECT 1 FROM tax_codes WHERE active AND side<>'internal')) RETURNING id").scalar::<u64>().await?
             }
+            "revoke"=>db::query!("UPDATE vat_approvals SET revoked_at=now() WHERE id={id} AND revoked_at IS NULL RETURNING id").scalar::<u64>().await?,
             "archive"=>db::query!("UPDATE tax_codes SET active=false WHERE id={id} AND active RETURNING id").scalar::<u64>().await?,
             "end"=>db::query!("UPDATE tax_codes SET ends={ends} WHERE id={id} AND {ends}::date>=starts AND active AND ends IS NULL RETURNING id").scalar::<u64>().await?,
             "map"=>db::query!("INSERT INTO tax_maps SELECT e.id,a.id,b.id FROM entities e,tax_codes a,tax_codes b WHERE e.id={party} AND a.id={id} AND b.id={replacement} AND a.id<>b.id AND a.side=b.side AND a.side<>'internal' AND a.active AND b.active ON CONFLICT(party,source) DO UPDATE SET replacement=excluded.replacement RETURNING source").scalar::<u64>().await?,
             _=>db::query!("DELETE FROM tax_maps WHERE party={party} AND source={id} RETURNING source").scalar::<u64>().await?,
         };
-        if changed.is_none()||reason.trim().is_empty(){invalid!(data=>lang::get!("Check tax settings and the reason for the change."));}
+        if changed.is_none(){invalid!(data=>lang::get!("Check tax settings and the reason for the change."));}
         AccessEvent::record(&format!("#{}",actor.id),"tax.settings",&action,json!({ "id":id,"party":party,"replacement":replacement,"ends":ends,"reason":reason})).await
     }).await?;
     Ok(Redirect::to(URL))
@@ -285,4 +447,43 @@ pub async fn save_material(item: u64, raw: Option<String>) -> laravel::Result<()
         }
     }
     Ok(())
+}
+#[derive(Deserialize)]
+struct Approval {
+    starts: Date,
+    ends: Option<Date>,
+    reference: String,
+}
+
+async fn record_approval(id: Option<u64>, raw: &str, reason: &str, actor: u64) -> laravel::Result<()> {
+    let Approval {
+        starts,
+        ends,
+        reference,
+    } = decode(raw)?;
+    let reference = reference.trim();
+    if reference.is_empty() || reference.chars().count() > 150 || ends.is_some_and(|e| e < starts) {
+        invalid!(data=>lang::get!("Check tax settings and the reason for the change."));
+    }
+    let Some(record) = db::query!(
+        "INSERT INTO vat_approvals(tax_id,starts,ends,reference,scope,approved_by)
+        SELECT id,{starts},{ends},{reference},{reason},{actor} FROM tax_codes t WHERE id={id} AND active
+        AND starts<={starts} AND (ends IS NULL OR ends>={starts})
+        AND category IN ('standard','zero','exempt','outside','extra')
+        AND NOT EXISTS(SELECT 1 FROM vat_approvals a WHERE a.tax_id=t.id AND a.revoked_at IS NULL
+            AND (a.ends IS NULL OR a.ends>={starts}) AND ({ends}::date IS NULL OR a.starts<={ends}))
+        RETURNING id"
+    )
+    .scalar::<u64>()
+    .await?
+    else {
+        invalid!(data=>lang::get!("Check tax values, group members and overlapping dates."));
+    };
+    AccessEvent::record(
+        &format!("#{actor}"),
+        "vat.approved",
+        &format!("approval:{record}"),
+        json!({"id":id,"starts":starts,"ends":ends,"reference":reference,"scope":reason}),
+    )
+    .await
 }

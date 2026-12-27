@@ -18,6 +18,7 @@ import type { Entity, PurchaseOrder } from '../../../types/erp';
 interface Props {
     order: PurchaseOrder | null;
     suppliers: Entity[];
+    numbering: string;
     suggested_number?: string;
 }
 
@@ -78,7 +79,7 @@ const copy = {
     },
 };
 
-export default function PurchasesForm({ order, suppliers, suggested_number }: Props) {
+export default function PurchasesForm({ order, suppliers, suggested_number, numbering }: Props) {
     const locale = useLocale();
     const t = copy[locale];
     const isEdit = order !== null;
@@ -145,15 +146,24 @@ export default function PurchasesForm({ order, suppliers, suggested_number }: Pr
                                             <FormField
                                                 label={t.orderNumberLabel}
                                                 name="order_number"
+                                                readOnly={numbering !== 'optional'}
                                                 type="text"
                                                 dir="ltr"
                                                 className="text-left"
                                                 defaultValue={order?.order_number ?? 'AUTO'}
                                                 hint={
-                                                    !order &&
-                                                    (locale === 'ar'
-                                                        ? 'اترك AUTO للترقيم التلقائي عند الحفظ أو أدخل رقمًا يدويًا.'
-                                                        : 'Keep AUTO to number on save, or enter a manual number.')
+                                                    numbering === 'branch_year' && !order
+                                                        ? locale === 'ar'
+                                                            ? 'أضف بندًا واحدًا على الأقل. يُحدّد الرقم من فرع مستودعات البنود وسنة الطلب. استخدم فرعًا واحدًا.'
+                                                            : 'Add at least one line. The number uses the order year and warehouse branch. Use a single branch.'
+                                                        : numbering !== 'optional'
+                                                          ? locale === 'ar'
+                                                              ? 'الرقم يُعيّن تلقائيًا عند الإنشاء.'
+                                                              : 'Number assigned automatically on creation.'
+                                                          : !order &&
+                                                            (locale === 'ar'
+                                                                ? 'اترك AUTO للترقيم التلقائي عند الحفظ أو أدخل رقمًا يدويًا.'
+                                                                : 'Keep AUTO to number on save, or enter a manual number.')
                                                 }
                                                 placeholder={suggested_number ?? t.orderNumberPlaceholder}
                                                 error={errors.order_number}

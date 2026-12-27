@@ -24,12 +24,23 @@ pub async fn index() -> laravel::Result<Page> {
     let balances = db::query!("SELECT entity_id,sale,balance FROM party_balances ORDER BY entity_id")
         .select_as::<(u64, bool, Decimal)>()
         .await?;
+    let allocation_order = super::policies::value("allocation_order", None).await?;
+    let independent = super::policies::value("bank_review", None).await? == "independent";
+    let issued = db::query!("SELECT id,issued FROM invoice_balances WHERE balance>0")
+        .select_as::<(u64, Date)>()
+        .await?;
+    let installments =
+        db::query!("SELECT id,due,amount,balance FROM installment_balances WHERE scheduled ORDER BY due,id")
+            .select_as::<(u64, Date, Decimal, Decimal)>()
+            .await?;
     let invoices =
-        db::query!("SELECT id,entity_id,sale,due,total,balance,days_late FROM invoice_balances ORDER BY due,id")
+        db::query!("SELECT b.id,b.entity_id,b.sale,coalesce(p.due,b.due) due,b.total,b.balance,{today}::date-coalesce(p.due,b.due) days_late
+            FROM invoice_balances b LEFT JOIN (SELECT id,min(due) due FROM installment_balances WHERE scheduled AND balance>0 GROUP BY id) p USING(id)
+            ORDER BY due,id")
             .select_as::<(u64, u64, bool, Date, Decimal, Decimal, i32)>()
             .await?;
     let vouchers = db::query!(
-        "SELECT coalesce(jsonb_agg(to_jsonb(v)||jsonb_build_object('payroll',r.id IS NOT NULL) ORDER BY v.id DESC),'[]'::jsonb)::text FROM voucher_balances v LEFT JOIN payroll_runs r ON r.voucher_id=v.id"
+        "SELECT coalesce(jsonb_agg(to_jsonb(v)||jsonb_build_object('payroll',r.run_id IS NOT NULL) ORDER BY v.id DESC),'[]'::jsonb)::text FROM voucher_balances v LEFT JOIN payroll_payments r ON r.voucher_id=v.id"
     )
     .scalar::<String>()
     .await?
@@ -47,7 +58,7 @@ pub async fn index() -> laravel::Result<Page> {
         .await?;
     Ok(inertia::render(
         "Apps/Accounting/Treasury",
-        props! {today,enabled,parties,balances,invoices,vouchers,sources,allocations,funds,checks,matches},
+        props! {installments,issued,allocation_order,independent,today,enabled,parties,balances,invoices,vouchers,sources,allocations,funds,checks,matches},
     ))
 }
 
@@ -239,6 +250,9 @@ pub mod corrections {
             if !posting::enabled(date).await?{invalid!(status=>lang::get!("Financial activation is pending review."));}
             if action=="match"{
                 db::query!("SELECT id FROM treasury_vouchers WHERE id={id} FOR UPDATE").scalar::<u64>().await?;
+                if super::super::policies::value("bank_review",None).await?=="independent" && db::query!("SELECT actor_id FROM treasury_vouchers WHERE id={id}").scalar::<u64>().await?==Some(actor){
+                    invalid!(status=>lang::get!("A different approver is required."));
+                }
                 if db::query!("INSERT INTO bank_matches(voucher_id,fund,reference,actor_id) SELECT id,coalesce({fund},fund),{reason},{actor} FROM treasury_vouchers WHERE id={id} AND reversed_by IS NULL
                     AND split_part(coalesce({fund},fund),':',1)='bank' AND coalesce({fund},fund) IN(fund,destination)
                     AND {amount}=CASE WHEN kind='receipt' OR {fund}=destination THEN amount ELSE -amount END
@@ -247,11 +261,11 @@ pub mod corrections {
                 }
             }else{
                 let journal=if action=="journal"{
-                    if db::query!("SELECT journal_id FROM journal_sources WHERE journal_id={id}").scalar::<u64>().await?.is_some(){invalid!(status=>lang::get!("Check the reversal reference."));}
+                    if db::query!("SELECT journal_id FROM journal_sources WHERE journal_id={id} UNION ALL SELECT journal FROM opening_reviews WHERE approved IS NOT NULL AND journal={id}").scalar::<u64>().await?.is_some(){invalid!(status=>lang::get!("Check the reversal reference."));}
                     id
                 }else{
                     db::query!("SELECT id FROM treasury_vouchers WHERE id={id} FOR UPDATE").scalar::<u64>().await?;
-                    if db::query!("SELECT id FROM payroll_runs WHERE voucher_id={id}").scalar::<u64>().await?.is_some(){invalid!(status=>lang::get!("Check the reversal reference."));}
+                    if db::query!("SELECT run_id FROM payroll_payments WHERE voucher_id={id}").scalar::<u64>().await?.is_some(){invalid!(status=>lang::get!("Check the reversal reference."));}
                     if db::query!("UPDATE treasury_vouchers SET reversed_by={actor},reason={reason},reversed_on={date} WHERE id={id} AND reversed_by IS NULL AND NOT EXISTS(SELECT 1 FROM bank_matches WHERE voucher_id={id}) RETURNING id").scalar::<u64>().await?.is_none(){invalid!(status=>lang::get!("Check the reversal reference."));}
                     db::query!("SELECT journal_id FROM journal_sources WHERE source_kind='voucher' AND source_id={id}").scalar::<u64>().await?.ok_or_else(||laravel::abort(404))?
                 };

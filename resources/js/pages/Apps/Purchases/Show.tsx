@@ -7,7 +7,7 @@ import DeleteButton from '../../../components/erp/DeleteButton';
 import PageHeader from '../../../components/erp/PageHeader';
 import StatCard, { StatGrid } from '../../../components/erp/StatCard';
 import { StockFields } from '../../../components/erp/StockFields';
-import { badgeClass, cardClass, tdClass, thClass, thEndClass } from '../../../components/erp/styles';
+import { badgeClass, cardClass, fieldClass, tdClass, thClass, thEndClass } from '../../../components/erp/styles';
 import FormField from '../../../components/FormField';
 import {
     ChartIcon,
@@ -21,7 +21,7 @@ import {
 import { primaryButton, secondaryButton } from '../../../components/public/buttons';
 import SelectField from '../../../components/SelectField';
 import StatusBanner from '../../../components/StatusBanner';
-import TradeDocuments from '../../../components/erp/TradeDocuments';
+import TradeDocuments, { useTradeTerms } from '../../../components/erp/TradeDocuments';
 import { kindLabel, purchaseStatusLabels } from '../../../content/erp';
 import { useLocale } from '../../../i18n';
 import PublicLayout from '../../../layouts/PublicLayout';
@@ -31,6 +31,8 @@ import type { InventoryItem, PurchaseOrder, PurchaseOrderItem, PurchaseOrderStat
 interface Props {
     order: PurchaseOrder;
     items: PurchaseOrderItem[];
+    expense_split: 'manual' | 'quantity' | 'value' | 'weight';
+    expense_revision: string;
     inventory: InventoryItem[];
     total: string;
 }
@@ -295,10 +297,11 @@ function AddItemForm({ orderId, inventory, t }: { orderId: number; inventory: In
     );
 }
 
-export default function PurchasesShow({ order, items, inventory, total }: Props) {
+export default function PurchasesShow({ order, items, inventory, total, expense_split, expense_revision }: Props) {
     const { specs, fullEditor } = useSavedLines();
     const locale = useLocale();
     const t = copy[locale];
+    const tr = (ar: string, en: string) => (locale === 'ar' ? ar : en);
     const statusForm = useForm({ status: '' });
     const statusLabel = kindLabel(purchaseStatusLabels, locale, order.status);
     const isDraft = usePermission('purchases.update') && order.status === 'draft';
@@ -306,12 +309,14 @@ export default function PurchasesShow({ order, items, inventory, total }: Props)
     const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
 
     const transitions: Transition[] = [];
+    const terms = useTradeTerms();
 
     if (order.status === 'draft') {
         if (items.length) transitions.push({ status: 'ordered', label: t.markOrderedLabel, primary: true });
         transitions.push({ status: 'cancelled', label: t.cancelLabel, primary: false });
     } else if (order.status === 'ordered') {
-        if (items.length) transitions.push({ status: 'received', label: t.receiveLabel, primary: true });
+        if (items.length && terms.can_finish)
+            transitions.push({ status: 'received', label: t.receiveLabel, primary: true });
         transitions.push({ status: 'cancelled', label: t.cancelLabel, primary: false });
     }
 
@@ -362,6 +367,68 @@ export default function PurchasesShow({ order, items, inventory, total }: Props)
                     />
 
                     <TradeDocuments sale={false} order={order} items={items} approve={canApprove} />
+                    {isDraft && items.length > 0 && expense_split !== 'manual' && (
+                        <details className={`${cardClass} mt-6 p-5`}>
+                            <summary className="cursor-pointer font-semibold">
+                                {tr('توزيع مصاريف الشحن والجمارك', 'Allocate freight and customs')} ·{' '}
+                                {expense_split === 'quantity'
+                                    ? tr('بالكمية', 'By quantity')
+                                    : expense_split === 'weight'
+                                      ? tr('بالوزن', 'By weight')
+                                      : tr('بصافي القيمة', 'By net value')}
+                            </summary>
+                            <Form
+                                method="post"
+                                action={`/purchases/${order.id}/expenses`}
+                                disableWhileProcessing
+                                className="mt-4 grid gap-4 md:grid-cols-2"
+                            >
+                                {({ errors }) => (
+                                    <>
+                                        <p className="text-sm text-muted md:col-span-2">
+                                            {tr(
+                                                'سيستبدل التوزيع مصاريف البنود الحالية دون تغيير سعر المورد. أعد التوزيع عند تعديل البنود.',
+                                                'Allocation replaces line expenses and retains supplier prices. Reallocate after changing the lines.',
+                                            )}
+                                        </p>
+                                        <input type="hidden" name="basis" value={expense_split} />
+                                        <input type="hidden" name="revision" value={expense_revision} />
+                                        {expense_split === 'weight' &&
+                                            items.map((line, index) => (
+                                                <label key={line.id} className="grid gap-2 text-sm">
+                                                    {index + 1}. {line.inventory_item?.name ?? line.inventory_item_id} ·{' '}
+                                                    {tr('وزن البند بالكيلوغرام', 'Total line weight (kg)')}
+                                                    <input
+                                                        className={fieldClass}
+                                                        type="number"
+                                                        step="0.000001"
+                                                        min="0.000001"
+                                                        name="weights[]"
+                                                        required
+                                                    />
+                                                </label>
+                                            ))}
+                                        <FormField
+                                            type="number"
+                                            step="0.001"
+                                            min="0"
+                                            name="total"
+                                            label={tr('إجمالي المصاريف (ر.ع.)', 'Total expenses (OMR)')}
+                                            required
+                                        />
+                                        <button className={secondaryButton}>
+                                            {tr('توزيع واستبدال المصاريف', 'Allocate and replace expenses')}
+                                        </button>
+                                        {Object.values(errors).map((error, i) => (
+                                            <p role="alert" className="text-sm text-red-700" key={i}>
+                                                {String(error)}
+                                            </p>
+                                        ))}
+                                    </>
+                                )}
+                            </Form>
+                        </details>
+                    )}
                     <div className="mt-6">
                         <StatGrid>
                             <StatCard

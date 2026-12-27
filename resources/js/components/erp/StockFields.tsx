@@ -8,6 +8,12 @@ import { primaryButton, secondaryButton } from '../public/buttons';
 type Locations = [number, string][];
 type StockProps = {
     warehouses?: Locations;
+    warehouse_rules?: [number, string, string | null, number | null][] | null;
+    transfer_method?: string;
+    dispatch_key?: string;
+    alert_available?: boolean;
+    locations?: [number, number | null, number, number][];
+    transfers?: [number, number, number, string, number, number][];
     branches?: Locations;
     balances?: {
         warehouse_id: number;
@@ -34,7 +40,7 @@ export function StockFields({
     receive?: boolean;
     transfer?: boolean;
 }) {
-    const { warehouses = [] } = usePage<StockProps>().props;
+    const { warehouses = [], transfer_method, dispatch_key } = usePage<StockProps>().props;
     const t = useCopy();
     const options = warehouses.map(([id, name]) => (
         <option key={id} value={id}>
@@ -51,7 +57,11 @@ export function StockFields({
             </label>
             {transfer && (
                 <label className={label}>
-                    {t('وجهة التحويل', 'Destination')}
+                    {transfer_method === 'staged'
+                        ? t('وجهة التحويل · يلزم تأكيد الاستلام', 'Destination · receipt required')
+                        : t('وجهة التحويل', 'Destination')}
+                    <input type="hidden" name="method" value={transfer_method} />
+                    <input type="hidden" name="request_key" value={dispatch_key} />
                     <select name="destination" className={fieldClass}>
                         <option value="">{t('اختر الوجهة', 'Select destination')}</option>
                         {options}
@@ -77,7 +87,7 @@ export function StockFields({
 }
 
 export function Warehouses() {
-    const { branches = [], warehouses = [], errors } = usePage<StockProps>().props;
+    const { branches = [], warehouses = [], warehouse_rules, errors } = usePage<StockProps>().props;
     const t = useCopy();
     const canCreate = usePermission('inventory.create');
     return (
@@ -90,6 +100,82 @@ export function Warehouses() {
                     #{id} · {name}
                 </p>
             ))}
+            {warehouse_rules?.map(([id, reservation, review, minutes]) => (
+                <details className="mt-4 border-t border-divider pt-3" key={id}>
+                    <summary className="cursor-pointer text-sm font-semibold">
+                        {t('سياسة المستودع', 'Warehouse policy')} · {warehouses.find(([key]) => key === id)?.[1]}
+                    </summary>
+                    <Form
+                        action="/warehouses/policy"
+                        method="post"
+                        disableWhileProcessing
+                        className="mt-4 grid gap-4 md:grid-cols-2"
+                    >
+                        <input type="hidden" name="warehouse_id" value={id} />
+                        <label className={label}>
+                            {t('حجز الطلبات عند اعتمادها', 'Reservation for new confirmations')}
+                            <select className={fieldClass} name="reservation" defaultValue={reservation}>
+                                <option value="confirmation">
+                                    {t('حجز عند الاعتماد ورفض العجز', 'Reserve on confirmation and reject shortages')}
+                                </option>
+                                <option value="dispatch">
+                                    {t('التحقق عند الصرف دون حجز', 'Check at dispatch without reserving')}
+                                </option>
+                                <option value="deferred">
+                                    {t(
+                                        'حجز المتوفر وانتظار التوريد للبند الناقص',
+                                        'Reserve in-stock lines and wait for short lines',
+                                    )}
+                                </option>
+                            </select>
+                        </label>
+                        <label className={label}>
+                            {t(
+                                'مدة الحجز عند الاعتماد بالدقائق، تُترك فارغة للحجز المستمر',
+                                'Reservation in minutes after confirmation, blank for no expiry',
+                            )}
+                            <input
+                                className={fieldClass}
+                                type="number"
+                                name="hold_minutes"
+                                defaultValue={minutes ?? ''}
+                                min={1}
+                                max={525600}
+                            />
+                        </label>
+                        <label className={label}>
+                            {t('مراجع مستقل لفروق الجرد بدءًا من (ر.ع.)', 'Independent count review from (OMR)')}
+                            <input
+                                name="count_review"
+                                type="number"
+                                step="0.001"
+                                min="0"
+                                className={fieldClass}
+                                defaultValue={review ?? ''}
+                                placeholder={t('الحد العام فقط', 'Company limit only')}
+                            />
+                        </label>
+                        <p className="text-sm text-muted md:col-span-2">
+                            {t(
+                                'يقتصر انتظار التوريد على الأصناف غير المتتبعة. لا يسمح بالصرف برصيد سالب. يظل حد اعتماد الشركة ساريًا.',
+                                'Only untracked items can wait for supply. Issues require stock. The company approval limit still applies.',
+                            )}
+                        </p>
+                        <label className={label}>
+                            {t('سبب التغيير', 'Reason for change')}
+                            <input className={fieldClass} name="reason" required maxLength={250} />
+                        </label>
+                        <button className={secondaryButton}>{t('حفظ سياسة المستودع', 'Save warehouse policy')}</button>
+                    </Form>
+                </details>
+            ))}
+            {Object.entries(errors)
+                .filter(([field]) => !['name', 'item'].includes(field))
+                .map(([field, error]) => (
+                    <p key={field} role="alert" className="text-red-700">
+                        {String(error)}
+                    </p>
+                ))}
             {canCreate && (
                 <Form
                     action="/warehouses"
@@ -121,7 +207,15 @@ export function Warehouses() {
 }
 
 export function StockBalances({ item }: { item: InventoryItem }) {
-    const { balances = [], warehouses = [], counts = [], errors } = usePage<StockProps>().props;
+    const {
+        balances = [],
+        warehouses = [],
+        counts = [],
+        locations = [],
+        transfers = [],
+        alert_available,
+        errors,
+    } = usePage<StockProps>().props;
     const t = useCopy();
     const name = (id: number) => warehouses.find(([key]) => key === id)?.[1];
     const canCount = usePermission('inventory.update');
@@ -130,9 +224,11 @@ export function StockBalances({ item }: { item: InventoryItem }) {
     return (
         <section className={`${cardClass} mt-6 space-y-4 p-6`}>
             <h2 className="text-lg font-semibold">{t('الرصيد حسب المستودع', 'Stock by warehouse')}</h2>
-            {available <= item.reorder_level && (
+            {(alert_available ? available : item.quantity) <= item.reorder_level && (
                 <p className="text-amber-700">
-                    {t('بلغ المتاح حد إعادة الطلب', 'Available stock is at or below the reorder level')}
+                    {alert_available
+                        ? t('بلغ المتاح حد إعادة الطلب', 'Available stock is at or below the reorder level')
+                        : t('بلغ الرصيد الفعلي حد إعادة الطلب', 'Physical stock reached the reorder level')}
                 </p>
             )}
             {balances
@@ -151,6 +247,89 @@ export function StockBalances({ item }: { item: InventoryItem }) {
                         </span>
                     </div>
                 ))}
+            {locations.map(
+                ([wh, threshold, physical, free]) =>
+                    (alert_available ? free : physical) <= (threshold ?? item.reorder_level) && (
+                        <p className="text-sm text-amber-700" key={wh}>
+                            {name(wh)} · {alert_available ? t('المتاح', 'Available') : t('الفعلي', 'Physical')}{' '}
+                            {alert_available ? free : physical} · {t('حد إعادة الطلب', 'Reorder level')}{' '}
+                            {threshold ?? item.reorder_level}
+                        </p>
+                    ),
+            )}
+            {transfers.map(([id, origin, destination, tag, quantity, received]) => (
+                <div key={id} className="space-y-3 border-t border-line pt-4">
+                    <h3 className="text-sm font-semibold">
+                        {t('في الطريق', 'In transit')} #{id} · {name(origin)} → {name(destination)} · <bdi>{tag}</bdi> ·{' '}
+                        {quantity - received} {item.unit}
+                    </h3>
+                    {canCount && (
+                        <Form
+                            key={received}
+                            action={`/inventory/${item.id}/movements`}
+                            method="post"
+                            disableWhileProcessing
+                            className="grid items-end gap-4 sm:grid-cols-2"
+                        >
+                            <input type="hidden" name="kind" value="receive_transfer" />
+                            <input type="hidden" name="transfer_id" value={id} />
+                            <input type="hidden" name="expected" value={received} />
+                            <label className={label}>
+                                {t('الكمية التي وصلت', 'Quantity received')}
+                                <input
+                                    className={fieldClass}
+                                    type="number"
+                                    name="quantity"
+                                    required
+                                    min="1"
+                                    max={quantity - received}
+                                    defaultValue={quantity - received}
+                                />
+                            </label>
+                            <button className={primaryButton}>{t('تأكيد الاستلام', 'Confirm receipt')}</button>
+                        </Form>
+                    )}
+                </div>
+            ))}
+            {canCount && (
+                <details>
+                    <summary className="cursor-pointer text-sm underline">
+                        {t('حد إعادة الطلب لكل مستودع', 'Reorder levels by warehouse')}
+                    </summary>
+                    <p className="mt-3 text-sm text-muted">
+                        {t(
+                            'اترك الحقل فارغًا لوراثة حد الصنف. الصفر حد صريح.',
+                            'Leave blank to use the item level. Zero is an explicit threshold.',
+                        )}
+                    </p>
+                    {warehouses.map(([wh, title]) => {
+                        const threshold = locations.find(([key]) => key === wh)?.[1];
+                        return (
+                            <Form
+                                action={`/inventory/${item.id}/reorder`}
+                                method="post"
+                                disableWhileProcessing
+                                key={wh}
+                                className="mt-4 grid items-end gap-4 sm:grid-cols-2"
+                            >
+                                <input type="hidden" name="warehouse_id" value={wh} />
+                                <label className={label}>
+                                    {title}
+                                    <input
+                                        className={fieldClass}
+                                        type="number"
+                                        name="threshold"
+                                        min="0"
+                                        placeholder={String(item.reorder_level)}
+                                        defaultValue={threshold ?? ''}
+                                    />
+                                </label>
+                                <button className={secondaryButton}>{t('حفظ الحد', 'Save level')}</button>
+                            </Form>
+                        );
+                    })}
+                </details>
+            )}
             {canCount && (
                 <details>
                     <summary className="cursor-pointer text-sm underline">

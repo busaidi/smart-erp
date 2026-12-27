@@ -114,11 +114,48 @@ pub async fn accept(side: &str, id: u64, entity: u64, proposal: Option<u64>, act
     Ok(vendor)
 }
 
-pub async fn list(side: &str, id: u64) -> laravel::Result<Value> {
+async fn minimum_bids(supplier: u64) -> laravel::Result<i64> {
+    super::policies::value("minimum_quotes", Some(supplier))
+        .await?
+        .parse()
+        .map_err(|_| laravel::abort(500))
+}
+
+// Count matching offers before applying the selected price. The threshold is
+// evaluated afterwards, using the resulting supplier and approved line amounts.
+pub(super) async fn matching_bids(id: u64) -> laravel::Result<i64> {
+    let raw = snapshot("purchase", id).await?.to_string();
+    Ok(db::query!("SELECT count(DISTINCT p.entity_id) FROM order_proposals p
+        JOIN entities e ON e.id=p.entity_id AND e.kind IN ('supplier','both')
+        WHERE p.purchase_id={id} AND p.kind='bid'
+        AND (SELECT jsonb_agg(x-'offer' ORDER BY (x->>'id')::bigint) FROM jsonb_array_elements(p.lines) x)={raw}::text::jsonb")
+        .scalar::<i64>().await?.unwrap_or_default())
+}
+
+pub(super) async fn check_minimum(id: u64, supplier: u64, bids: i64) -> laravel::Result<()> {
+    let minimum = minimum_bids(supplier).await?;
+    if bids < minimum {
+        let threshold = super::policies::value("quote_threshold", Some(supplier))
+            .await?
+            .parse::<Decimal>()
+            .map_err(|_| laravel::abort(500))?;
+        let basis = super::policies::value("approval_basis", None).await?;
+        if super::controls::order_amount("purchase", id, &basis)
+            .await?
+            .unwrap_or_default()
+            >= threshold
+        {
+            invalid!(status=>lang::get!("More matching bids from distinct suppliers are required."));
+        }
+    }
+    Ok(())
+}
+
+pub async fn list(side: &str, id: u64, entity: u64) -> laravel::Result<Value> {
     let sale = side == "sale";
     let sid = sale.then_some(id);
     let pid = (!sale).then_some(id);
-    let raw=db::query!("SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'kind',p.kind,'party',e.name,'reference',p.reference,'lines',p.lines,'accepted',p.accepted_at IS NOT NULL) ORDER BY p.id),'[]'::jsonb)::text FROM order_proposals p JOIN entities e ON p.entity_id=e.id WHERE p.sale_id={sid} OR p.purchase_id={pid}").scalar::<String>().await?.unwrap_or_default();
+    let raw=db::query!("SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'kind',p.kind,'party',e.name,'party_id',e.id,'reference',p.reference,'lines',p.lines,'accepted',p.accepted_at IS NOT NULL) ORDER BY p.id),'[]'::jsonb)::text FROM order_proposals p JOIN entities e ON p.entity_id=e.id WHERE p.sale_id={sid} OR p.purchase_id={pid}").scalar::<String>().await?.unwrap_or_default();
     let proposals: Value = serde_json::from_str(&raw)?;
     let vendors = if !sale {
         db::query!("SELECT id,name FROM entities WHERE kind IN ('supplier','both') ORDER BY name")
@@ -134,7 +171,13 @@ pub async fn list(side: &str, id: u64) -> laravel::Result<Value> {
     } else {
         vec![]
     };
-    Ok(json!({"proposals":proposals,"vendors":vendors,"prices":prices}))
+    let minimum = if sale { 0 } else { minimum_bids(entity).await? };
+    let threshold = if !sale && minimum > 0 {
+        Some(super::policies::value("quote_threshold", Some(entity)).await?)
+    } else {
+        None
+    };
+    Ok(json!({"threshold":threshold,"minimum":minimum,"proposals":proposals,"vendors":vendors,"prices":prices}))
 }
 
 #[laravel::input]

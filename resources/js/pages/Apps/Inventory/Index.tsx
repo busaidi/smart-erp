@@ -1,3 +1,4 @@
+import ValuationTrial from '../../../components/erp/ValuationTrial';
 import { Head } from '@inertiajs/react';
 import { Warehouses } from '../../../components/erp/StockFields';
 import { LinkForModule as Link } from '../../../components/erp/AccessLink';
@@ -25,6 +26,8 @@ import type { InventoryItem } from '../../../types/erp';
 
 interface Props {
     items: InventoryItem[];
+    available: [number, number][];
+    alert_available: boolean;
 }
 
 const statusTone: Record<string, string> = {
@@ -111,9 +114,10 @@ function stockStatus(item: InventoryItem): 'in' | 'low' | 'out' {
     return 'in';
 }
 
-export default function InventoryIndex({ items }: Props) {
+export default function InventoryIndex({ items, available, alert_available }: Props) {
     const locale = useLocale();
     const t = copy[locale];
+    const free = new Map(available);
     const [query, setQuery] = useState('');
 
     const normalizedQuery = query.trim().toLowerCase();
@@ -142,6 +146,13 @@ export default function InventoryIndex({ items }: Props) {
             <PublicLayout workspace>
                 <section className="page-container py-7 sm:py-10">
                     <StatusBanner />
+                    {alert_available && (
+                        <p className="mb-3 text-sm text-muted">
+                            {locale === 'ar'
+                                ? 'حالة إعادة الطلب حسب المتاح بعد خصم المحجوز والمنتهي والكميات في الطريق.'
+                                : 'Reorder status uses available quantities excluding reservations, expired stock and transfers in transit.'}
+                        </p>
+                    )}
                     <PageHeader
                         backHref="/dashboard"
                         backLabel={t.backLabel}
@@ -156,6 +167,7 @@ export default function InventoryIndex({ items }: Props) {
                         }
                     />
                     <Warehouses />
+                    <ValuationTrial />
 
                     {items.length === 0 ? (
                         <div className="mt-10">
@@ -229,7 +241,14 @@ export default function InventoryIndex({ items }: Props) {
                                             </thead>
                                             <tbody>
                                                 {filtered.map((item) => {
-                                                    const status = stockStatus(item);
+                                                    const status = stockStatus(
+                                                        alert_available
+                                                            ? {
+                                                                  ...item,
+                                                                  quantity: free.get(item.id) ?? 0,
+                                                              }
+                                                            : item,
+                                                    );
 
                                                     return (
                                                         <tr

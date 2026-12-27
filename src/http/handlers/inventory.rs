@@ -81,16 +81,35 @@ pub struct UpdateItem {
     notes: Option<String>,
 }
 
-pub async fn index() -> laravel::Result<Page> {
+pub async fn index(
+    laravel::auth::Authenticated(user): laravel::auth::Authenticated<crate::models::User>,
+) -> laravel::Result<Page> {
     let items = InventoryItem::query().order_by(InventoryItem::name.asc()).get().await?;
 
     let warehouses = super::stock::warehouses().await?;
+    let warehouse_rules = if user.is_admin() {
+        Some(
+            db::query!("SELECT id,reservation,count_review,hold_minutes FROM warehouses ORDER BY id")
+                .select_as::<(u64, String, Option<Decimal>, Option<i32>)>()
+                .await?,
+        )
+    } else {
+        None
+    };
+    let alert_available = super::policies::value("reorder_basis", None).await? == "available";
+    let available = if alert_available {
+        db::query!("SELECT item_id,sum(available)::bigint FROM stock_by_location GROUP BY item_id")
+            .select_as::<(u64, i64)>()
+            .await?
+    } else {
+        vec![]
+    };
     let branches = db::query!("SELECT id,name FROM branches ORDER BY id")
         .select_as::<(u64, String)>()
         .await?;
     Ok(inertia::render(
         "Apps/Inventory/Index",
-        props! { items,warehouses,branches },
+        props! { items,warehouses,branches,warehouse_rules,available,alert_available },
     ))
 }
 
@@ -133,10 +152,24 @@ pub async fn show(item: InventoryItem) -> laravel::Result<Page> {
     let id = item.id;
     let balances = super::stock::balances(id).await?;
     let warehouses = super::stock::warehouses().await?;
-    let counts=db::query!("SELECT id,warehouse_id,tag,expected,counted,reason FROM stock_counts WHERE item_id={id} AND approved_by IS NULL ORDER BY id DESC").select_as::<(u64,u64,String,i64,i64,String)>().await?;
+    let transfer_method = super::policies::value("stock_transfer", None).await?;
+    let alert_available = super::policies::value("reorder_basis", None).await? == "available";
+    let dispatch_key = db::query!("SELECT gen_random_uuid()::text").scalar::<String>().await?;
+    let transfers = db::query!(
+        "SELECT id,origin,destination,tag,quantity,received FROM stock_transfers
+        WHERE item_id={id} AND received<quantity ORDER BY id"
+    )
+    .select_as::<(u64, u64, u64, String, i64, i64)>()
+    .await?;
+    let locations = db::query!(
+        "SELECT warehouse_id,threshold::bigint,physical,available FROM stock_by_location WHERE item_id={id} ORDER BY warehouse_id"
+    )
+    .select_as::<(u64, Option<i64>, i64, i64)>()
+    .await?;
+    let counts=db::query!("SELECT id,warehouse_id,tag,expected,counted,reason FROM stock_counts WHERE item_id={id} AND approved_by IS NULL AND NOT replaced ORDER BY id DESC").select_as::<(u64,u64,String,i64,i64,String)>().await?;
     Ok(inertia::render(
         "Apps/Inventory/Show",
-        props! { item, movements,balances,warehouses,counts },
+        props! { item, movements,balances,warehouses,counts,transfers,transfer_method,dispatch_key,locations,alert_available },
     ))
 }
 

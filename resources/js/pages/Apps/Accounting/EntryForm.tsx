@@ -22,6 +22,7 @@ const copy = {
         posted: 'مرحّل',
         hint: 'احفظ القيد المتوازن كمسودة ثم راجعه قبل الترحيل. المبالغ بالريال العُماني.',
         locked: 'تم الترحيل. هذا القيد مقفل ويظهر في التقارير.',
+        opening: 'قيد افتتاح بانتظار اعتماد مدير آخر من إعدادات الشركة اليوم. عند تعديله يلزم تحضير مراجعة جديدة.',
         review: 'راجع السطور قبل الترحيل. بعد الترحيل لن تتمكن من تعديل القيد أو حذفه.',
         date: 'تاريخ القيد',
         reference: 'رقم مرجعي',
@@ -55,6 +56,8 @@ const copy = {
         posted: 'Posted',
         hint: 'Save a balanced draft, then review it before posting. Amounts in OMR.',
         locked: 'Posted and locked. This entry is included in reports.',
+        opening:
+            'A different administrator must approve this opening entry in company settings today. Edits require a new review.',
         review: 'Review the lines before posting. Posting locks this entry against editing and deletion.',
         date: 'Entry date',
         reference: 'Reference',
@@ -88,6 +91,7 @@ type Props = {
     lines: Line[];
     review: boolean;
     source: string | null;
+    opening_pending: boolean;
 };
 const empty: Line = { account_id: 0, description: '', debit: '', credit: '' };
 const field = 'w-full rounded-md border border-line bg-surface p-3 text-sm focus:border-ink';
@@ -99,7 +103,7 @@ function baisa(value: string) {
 export default function EntryForm(props: Props) {
     return <Editor key={`${props.entry?.id}-${props.review}-${props.entry?.revision}`} {...props} />;
 }
-function Editor({ accounts, entry, lines, review, source }: Props) {
+function Editor({ accounts, entry, lines, review, source, opening_pending }: Props) {
     const locale = useLocale(),
         t = copy[locale];
     const [rows, setRows] = useState(lines.length ? lines : [empty, empty]);
@@ -139,9 +143,9 @@ function Editor({ accounts, entry, lines, review, source }: Props) {
                     backLabel={t.back}
                     eyebrow={`${t.journal} / ${posted ? t.posted : t.draft}`}
                     title={title}
-                    description={posted ? t.locked : review ? t.review : t.hint}
+                    description={posted ? t.locked : opening_pending ? t.opening : review ? t.review : t.hint}
                     action={
-                        review && !posted ? (
+                        review && !posted && !source ? (
                             <>
                                 <Link href={`${url}/edit`} className={secondaryButton}>
                                     {t.edit}
@@ -362,7 +366,7 @@ function Editor({ accounts, entry, lines, review, source }: Props) {
                         </>
                     )}
                 </Form>
-                {review && !posted && canPost && (
+                {review && !posted && !opening_pending && canPost && (
                     <Form action={`${url}/post`} method="post" className="mt-5 flex justify-end">
                         {({ processing }) => (
                             <>

@@ -123,9 +123,10 @@ pub async fn create() -> laravel::Result<Page> {
         .await?;
     let suggested_number = format!("PO-{:04}", last_order.map(|order| order.id + 1).unwrap_or(1));
 
+    let numbering = super::policies::value("purchase_numbers", None).await?;
     Ok(inertia::render(
         "Apps/Purchases/Form",
-        props! { order => None::<PurchaseOrder>, suppliers, suggested_number,editor },
+        props! { numbering,order => None::<PurchaseOrder>, suppliers, suggested_number,editor },
     ))
 }
 
@@ -136,9 +137,9 @@ pub async fn store(
     ensure_supplier(form.entity_id).await?;
 
     let order = laravel::db::transaction(async |_| {
-        if form.order_number == "AUTO" {
-            form.order_number = super::settings::next_number("PO").await?;
-        }
+        form.order_number =
+            super::settings::order_number("PO", form.order_date, &form.order_number, None, form.data.as_deref())
+                .await?;
         let data = form.data.take();
         let order = create!(PurchaseOrder { ..form }).await?;
         super::order_lines::save(
@@ -178,11 +179,13 @@ pub async fn show(order: PurchaseOrder) -> laravel::Result<Page> {
     let id = order.id;
     let total=laravel::db::query!("SELECT coalesce(sum(coalesce((spec->>'total')::numeric,quantity*unit_cost)),0) FROM purchase_order_items WHERE purchase_order_id={id}").scalar::<Decimal>().await?.unwrap_or_default();
     let warehouses = super::stock::warehouses().await?;
-    let billing = super::billing::summary("purchase", order.id, order.entity_id).await?;
+    let expense_split = super::policies::value("expense_split", None).await?;
+    let expense_revision = super::order_lines::revision("purchase", id).await?;
+    let billing = super::billing::summary("purchase", order.id, order.entity_id, false).await?;
 
     Ok(inertia::render(
         "Apps/Purchases/Show",
-        props! { order, items, inventory, total,warehouses,billing },
+        props! { order, items, inventory, total,warehouses,expense_revision,expense_split,billing },
     ))
 }
 
@@ -200,9 +203,10 @@ pub async fn edit(order: PurchaseOrder) -> laravel::Result<Page> {
     let suppliers = supplier_entities().await?;
 
     let editor = super::order_lines::editor("purchase", order.id).await?;
+    let numbering = super::policies::value("purchase_numbers", None).await?;
     Ok(inertia::render(
         "Apps/Purchases/Form",
-        props! { order, suppliers,editor },
+        props! { numbering,order, suppliers,editor },
     ))
 }
 
@@ -222,6 +226,14 @@ pub async fn update(
     laravel::db::transaction(async |_| {
         let mut order = lock_order(order.id).await?;
         ensure_draft(&order)?;
+        form.order_number = super::settings::order_number(
+            "PO",
+            form.order_date,
+            &form.order_number,
+            Some(&order.order_number),
+            None,
+        )
+        .await?;
         ensure_supplier(form.entity_id).await?;
 
         super::order_lines::save(

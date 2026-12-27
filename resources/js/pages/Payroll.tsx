@@ -1,3 +1,4 @@
+import D from 'decimal.js';
 import PageHeader from '../components/erp/PageHeader';
 import { Form, Head, usePage } from '@inertiajs/react';
 import { useState } from 'react';
@@ -17,12 +18,30 @@ type Slip = Record<(typeof amounts)[number], string> & {
     period: string;
     state: string;
     net: string;
+    pay_mode: string;
+    regular_minutes: number | null;
+    overtime_minutes: number | null;
 };
 type Props = {
-    members?: [number, string, string, string, string, string, number][];
+    members?: [number, string, string, string, string, string, string][];
+    history?: [number, string, string, string, number][];
+    details?: {
+        id: number;
+        mode: string;
+        hourly: string;
+        overtime: string;
+        installments: boolean;
+        accrued: string | null;
+        paid: string;
+        payments: [number, string, string][] | null;
+    }[];
+    rules?: [string, string | null, string][];
+    schedule?: string;
+    leave_unit?: string;
+    workday?: string;
     contracts?: [number, number | null, string, string | null, number][];
     users?: [number, string][];
-    days?: [number, string, string, string, number, number][];
+    days?: [number, string, string, string, number, number, string, number][];
     runs?: [number, string, string, string, number | null, number | null][];
     funds?: [string, string][];
     lines: Slip[];
@@ -36,6 +55,12 @@ const url = '/employees/payroll';
 export default function Payroll({
     members,
     contracts = [],
+    history = [],
+    details = [],
+    rules = [],
+    schedule = 'daily',
+    leave_unit = 'day',
+    workday = '0',
     days = [],
     runs = [],
     funds = [],
@@ -59,10 +84,21 @@ export default function Payroll({
     const [day, setDay] = useState(today);
     const member = members?.find(([key]) => key === id);
     const contract = contracts.find(([key]) => key === id);
-    const existing = days.find(([key, date]) => key === id && date === day);
+    const [start, setStart] = useState('08:00');
+    const shifts = schedule === 'shifts';
+    const existing = days.find(
+        ([key, date, , , , , time]) => key === id && date === day && time === (shifts ? start : '00:00'),
+    );
     const period = month + '-01';
     const line = lines.find((r) => r.employee_id === id && r.period === period);
     const state = runs.find(([, date]) => date === period)?.[2] ?? 'draft';
+    const runInfo = new Map(details.map((detail) => [detail.id, detail]));
+    const currentRun = runs.find(([, date]) => date === period);
+    const info = currentRun && runInfo.get(currentRun[0]);
+    const policy = (key: string) => rules.find(([k, , date]) => k === key && date.slice(0, 7) <= month)?.[1];
+    const mode = info?.mode ?? policy('payroll_mode') ?? 'manual';
+    const hourly = info?.hourly ?? policy('payroll_hour_rate') ?? '0';
+    const extraRate = info?.overtime ?? policy('payroll_extra_rate') ?? '0';
     const labels = {
         base: t('الأساسي', 'Basic pay'),
         allowance: t('البدلات', 'Allowances'),
@@ -131,6 +167,25 @@ export default function Payroll({
                                         {member[5] || t('لا يوجد عقد', 'No contract')} ·{' '}
                                         {t('رصيد الإجازات بالأيام', 'Leave days remaining')}: {member[6]}
                                     </p>
+                                    {history
+                                        .filter(([key]) => key === id)
+                                        .map(([, number, from, to, days]) => (
+                                            <p key={number} className="text-sm text-muted">
+                                                {t('عقد سابق', 'Past contract')} <bdi>{number}</bdi> ·{' '}
+                                                <bdi dir="ltr">
+                                                    {from} – {to}
+                                                </bdi>{' '}
+                                                · {days} {t('يوم إجازة', 'leave days')}
+                                            </p>
+                                        ))}
+                                    {contract && edit && (
+                                        <p className="text-sm text-muted">
+                                            {t(
+                                                'للتجديد احفظ نهاية العقد أولًا، ثم أدخل رقمًا جديدًا وتاريخ بدء لاحقًا.',
+                                                'For a renewal, save the end date first, then enter a new number and a later start date.',
+                                            )}
+                                        </p>
+                                    )}
                                     {edit && (
                                         <Form
                                             key={`contract${id}`}
@@ -218,7 +273,39 @@ export default function Payroll({
                                                         className={fieldClass}
                                                     />
                                                 </label>
-                                                <div className="contents" key={`${id}-${day}`}>
+                                                {shifts && (
+                                                    <label>
+                                                        {t('بداية الوردية', 'Shift start')}
+                                                        <input
+                                                            name="start_time"
+                                                            type="time"
+                                                            required
+                                                            className={fieldClass}
+                                                            value={start}
+                                                            onChange={(e) => setStart(e.target.value)}
+                                                        />
+                                                    </label>
+                                                )}
+                                                <div className="contents" key={`${id}-${day}-${start}`}>
+                                                    {leave_unit !== 'day' && (
+                                                        <label>
+                                                            {t('دقائق الإجازة فقط', 'Leave minutes only')} ·{' '}
+                                                            {leave_unit === 'hour'
+                                                                ? t('بالساعة', 'Hourly')
+                                                                : t('نصف يوم', 'Half day')}
+                                                            <input
+                                                                name="leave_minutes"
+                                                                type="number"
+                                                                min={1}
+                                                                max={Number(workday) || 1440}
+                                                                defaultValue={
+                                                                    existing?.[3] === 'leave' ? existing[7] : undefined
+                                                                }
+                                                                placeholder={t('فارغ ليوم كامل', 'Blank for full day')}
+                                                                className={fieldClass}
+                                                            />
+                                                        </label>
+                                                    )}
                                                     <label>
                                                         {t('الوردية', 'Shift')}
                                                         <input
@@ -272,9 +359,10 @@ export default function Payroll({
                                         )}
                                         {days
                                             .filter(([key]) => key === id)
-                                            .map(([, date, shift, s, m, x]) => (
-                                                <p key={date}>
-                                                    {date} · {shift} · {attendance[s]} · {m}{' '}
+                                            .map(([, date, shift, s, m, x, time, duration]) => (
+                                                <p key={date + time}>
+                                                    {date} {shifts && time} · {shift} · {attendance[s]} ·{' '}
+                                                    {s === 'leave' && duration < 1440 ? duration : m}{' '}
                                                     {t('دقيقة، منها إضافي', 'minutes, overtime')}: {x}
                                                 </p>
                                             ))}
@@ -309,9 +397,28 @@ export default function Payroll({
                                             state === 'draft' && (
                                                 <>
                                                     <p>
-                                                        {t(
-                                                            'أدخل المبالغ المعتمدة يدويًا. لا تُحتسب تلقائيًا من الحضور.',
-                                                            'Enter approved amounts manually. Attendance does not calculate pay.',
+                                                        {mode === 'manual' ? (
+                                                            t(
+                                                                'أدخل المبالغ المعتمدة يدويًا.',
+                                                                'Enter approved amounts manually.',
+                                                            )
+                                                        ) : (
+                                                            <>
+                                                                {mode === 'attendance'
+                                                                    ? t(
+                                                                          'يُحسب الأساسي من ساعات العمل العادية بسعر',
+                                                                          'Regular hours calculated at',
+                                                                      ) +
+                                                                      ' ' +
+                                                                      hourly
+                                                                    : t('الأساسي يدوي', 'Manual base')}{' '}
+                                                                ·{' '}
+                                                                {t(
+                                                                    'الإضافي من الحضور بسعر',
+                                                                    'Overtime from attendance at',
+                                                                )}{' '}
+                                                                {extraRate} {t('ر.ع للساعة', 'OMR/hour')}
+                                                            </>
                                                         )}
                                                     </p>
                                                     <Form
@@ -322,23 +429,28 @@ export default function Payroll({
                                                     >
                                                         {employee}
                                                         <input type="hidden" name="period" value={period} />
-                                                        {amounts.map((k) => (
-                                                            <label key={k}>
-                                                                {labels[k]}
-                                                                <input
-                                                                    required
-                                                                    type="number"
-                                                                    min="0"
-                                                                    step="0.001"
-                                                                    name={k}
-                                                                    className={fieldClass}
-                                                                    defaultValue={
-                                                                        line?.[k] ??
-                                                                        (k === 'base' ? member[4] : '0.000')
-                                                                    }
-                                                                />
-                                                            </label>
-                                                        ))}
+                                                        {amounts.map((k) =>
+                                                            (mode === 'attendance' && k === 'base') ||
+                                                            (mode !== 'manual' && k === 'extra') ? (
+                                                                <input key={k} type="hidden" name={k} value="0" />
+                                                            ) : (
+                                                                <label key={k}>
+                                                                    {labels[k]}
+                                                                    <input
+                                                                        required
+                                                                        type="number"
+                                                                        min="0"
+                                                                        step="0.001"
+                                                                        name={k}
+                                                                        className={fieldClass}
+                                                                        defaultValue={
+                                                                            line?.[k] ??
+                                                                            (k === 'base' ? member[4] : '0.000')
+                                                                        }
+                                                                    />
+                                                                </label>
+                                                            ),
+                                                        )}
                                                         <button className={primaryButton}>
                                                             {t('حفظ بند الراتب', 'Save payroll line')}
                                                         </button>
@@ -357,6 +469,30 @@ export default function Payroll({
                                                     {lines.filter((l) => l.run_id === run).length} {t('قسائم', 'slips')}{' '}
                                                     · {total} OMR
                                                 </strong>
+                                                {runInfo.get(run)?.accrued && (
+                                                    <p>
+                                                        {t('تاريخ الاستحقاق', 'Accrual date')}{' '}
+                                                        {runInfo.get(run)?.accrued}
+                                                    </p>
+                                                )}
+                                                {runInfo.get(run)?.installments && (
+                                                    <div className="space-y-1">
+                                                        {runInfo.get(run)?.payments?.map(([v, day, amount]) => (
+                                                            <p key={v}>
+                                                                {t('دفعة', 'Payment')} #{v} · {day} · {amount} OMR
+                                                            </p>
+                                                        ))}
+                                                        <p>
+                                                            {t('المتبقي', 'Outstanding')}{' '}
+                                                            <bdi>
+                                                                {new D(total)
+                                                                    .minus(runInfo.get(run)?.paid ?? 0)
+                                                                    .toFixed(3)}{' '}
+                                                                OMR
+                                                            </bdi>
+                                                        </p>
+                                                    </div>
+                                                )}
                                                 {journal && (
                                                     <p>
                                                         {t('قيد', 'Journal')} #{journal}{' '}
@@ -381,6 +517,44 @@ export default function Payroll({
                                                             }
                                                         >
                                                             <input type="hidden" name="run_id" value={run} />
+                                                            {status === 'review' && (
+                                                                <label>
+                                                                    {t(
+                                                                        'تاريخ الاستحقاق في شهر المسير',
+                                                                        'Accrual date within payroll month',
+                                                                    )}
+                                                                    <input
+                                                                        name="accrued_on"
+                                                                        type="date"
+                                                                        min={date}
+                                                                        defaultValue={date}
+                                                                        required
+                                                                        className={fieldClass}
+                                                                    />
+                                                                </label>
+                                                            )}
+                                                            {status === 'approved' &&
+                                                                runInfo.get(run)?.installments && (
+                                                                    <label key={runInfo.get(run)?.paid}>
+                                                                        {t('مبلغ الدفعة', 'Payment amount')}
+                                                                        <input
+                                                                            type="hidden"
+                                                                            name="expected_paid"
+                                                                            value={runInfo.get(run)?.paid}
+                                                                        />
+                                                                        <input
+                                                                            name="payment"
+                                                                            type="number"
+                                                                            min="0.001"
+                                                                            step="0.001"
+                                                                            max={new D(total)
+                                                                                .minus(runInfo.get(run)?.paid ?? 0)
+                                                                                .toFixed(3)}
+                                                                            required
+                                                                            className={fieldClass}
+                                                                        />
+                                                                    </label>
+                                                                )}
                                                             {status === 'approved' && (
                                                                 <select className={fieldClass} name="fund" required>
                                                                     <option value="">
@@ -429,6 +603,12 @@ export default function Payroll({
                         <p>
                             {l.department} · {l.job_title}
                         </p>
+                        {l.pay_mode !== 'manual' && (
+                            <p>
+                                {t('دقائق عادية', 'Regular minutes')} {l.regular_minutes} ·{' '}
+                                {t('دقائق إضافية', 'Overtime minutes')} {l.overtime_minutes}
+                            </p>
+                        )}
                         <dl className={grid}>
                             {amounts.map((k) => (
                                 <div key={k}>

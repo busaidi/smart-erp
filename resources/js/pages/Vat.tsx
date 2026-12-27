@@ -23,6 +23,10 @@ type Row = Box & {
     category: string;
 };
 type Report = {
+    clearing?: { account_id: number; net: string }[];
+    template?: { reference: string; starts: string };
+    crosses_template?: boolean;
+    unmapped?: string[];
     input: string;
     output: string;
     blocked: string;
@@ -36,6 +40,8 @@ type Report = {
     rows: Row[];
 };
 type Props = {
+    eligible: number[];
+    settlements: [number, number, boolean][];
     data: Report;
     from: string;
     to: string;
@@ -45,7 +51,7 @@ type Props = {
 };
 const url = '/accounting/vat';
 const money = (value: string) => new D(value).toFixed(3);
-export default function Vat({ data, from, to, today, periods, version }: Props) {
+export default function Vat({ data, from, to, today, periods, version, settlements, eligible }: Props) {
     const ar = useLocale() === 'ar',
         t = (a: string, b: string) => (ar ? a : b),
         title = t('مركز ضريبة القيمة المضافة', 'VAT centre');
@@ -57,6 +63,14 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
     const reviewLabel = version
         ? `${t('نسخة محفوظة', 'Saved version')} #${version}`
         : t('مسودة للمراجعة الداخلية', 'Draft for internal review');
+    const templateLabel = data.template
+        ? data.template.reference + ' · ' + data.template.starts
+        : t('تجميع داخلي دون نموذج معتمد', 'Internal summary without a configured template');
+    const issue = data.crosses_template
+        ? t('اختر فترة يغطيها نموذج واحد.', 'Select a period covered by one template.')
+        : data.unmapped?.length
+          ? t('خانات خارج النموذج', 'Boxes missing from template') + ' · ' + data.unmapped.join(', ')
+          : '';
     const ledgerState = !data.posting
         ? t('غير مرحّل · القيود التلقائية معطّلة.', 'Unposted · automatic posting is disabled.')
         : !data.linked
@@ -84,6 +98,8 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
         close: t('إقفال', 'Close'),
         return: t('إرجاع للتصحيح', 'Return for correction'),
         reopen: t('إعادة فتح', 'Reopen'),
+        settle: t('ربط قيد التسوية', 'Link settlement journal'),
+        reverse_settlement: t('ربط قيد العكس', 'Link reversal journal'),
     };
     const metrics: [string, string][] = [
         [t('المخرجات', 'Output VAT'), data.output],
@@ -125,6 +141,8 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
             [t('مستندات بلا تصنيف', 'Unclassified documents'), String(data.unclassified)],
             [ledgerState, reviewLabel],
             ...metrics.map(([k, v]) => [k, money(v)]),
+            [t('نموذج الإقرار', 'Return template'), templateLabel],
+            ...(issue ? [[issue]] : []),
             ...differences,
             fields,
             ...data.boxes.map(values),
@@ -145,11 +163,23 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
         ).toFile(`VAT-${from}-${to}.xlsx`);
     }
     const action = (op: string, start: string, end: string, id?: number) => (
-        <Form action={url} method="post" className="flex flex-wrap items-end gap-2 print:hidden" key={op}>
+        <Form
+            disableWhileProcessing
+            action={url}
+            method="post"
+            className="flex flex-wrap items-end gap-2 print:hidden"
+            key={op}
+        >
             <input type="hidden" name="from" value={start} />
             <input type="hidden" name="to" value={end} />
             <input type="hidden" name="action" value={op} />
             {id && <input type="hidden" name="id" value={id} />}
+            {['settle', 'reverse_settlement'].includes(op) && (
+                <label>
+                    {t('رقم القيد اليدوي المرحّل', 'Posted manual journal ID')}
+                    <input type="number" min={1} required name="journal" className={fieldClass} />
+                </label>
+            )}
             <label>
                 {t('السبب', 'Reason')}
                 <input className={fieldClass} required name="reason" maxLength={250} />
@@ -176,6 +206,12 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
                         {from} – {to}
                     </bdi>
                 </p>
+                <p className="wrap-anywhere text-muted">{templateLabel}</p>
+                {issue && (
+                    <p role="alert" className="wrap-anywhere text-amber-800">
+                        {issue}
+                    </p>
+                )}
                 {Object.values(errors).map((v, i) => (
                     <p key={i} role="alert" className="text-red-700">
                         {String(v)}
@@ -218,6 +254,19 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
                         </span>
                     ))}
                 </div>
+                {data.posting && data.clearing?.length && (
+                    <details className="space-y-2 print:hidden">
+                        <summary className="cursor-pointer underline">
+                            {t('مبالغ تسوية الحسابات', 'Account clearing amounts')}
+                        </summary>
+                        {data.clearing.map((line) => (
+                            <p key={line.account_id}>
+                                #{line.account_id} · {new D(line.net).lt(0) ? t('دائن', 'Credit') : t('مدين', 'Debit')}{' '}
+                                <bdi dir="ltr">{new D(line.net).abs().toFixed(3)} OMR</bdi>
+                            </p>
+                        ))}
+                    </details>
+                )}
                 {data.unclassified > 0 && (
                     <p role="alert" className="text-amber-800">
                         {t(
@@ -297,7 +346,7 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
                         </table>
                     </div>
                 ))}
-                {prepare && !version && !overlap && !data.unclassified && action('review', from, to)}
+                {prepare && !version && !overlap && !data.unclassified && !issue && action('review', from, to)}
                 <section className={`${panel} print:hidden`}>
                     <h2 className="font-semibold">
                         {t('سجل الفترات · يلزم مراجع آخر للاعتماد', 'Period history · independent reviewer required')}
@@ -316,7 +365,34 @@ export default function Vat({ data, from, to, today, periods, version }: Props) 
                             </p>
                             {close && state === 'review' && action('close', start, end, id)}
                             {review && state === 'review' && action('return', start, end, id)}
-                            {reopen && state === 'closed' && action('reopen', start, end, id)}
+                            {settlements
+                                .filter(([key]) => key === id)
+                                .map(([, journal, reversed]) => (
+                                    <p key={journal}>
+                                        <LinkForModule className="underline" href={'/accounting/entries/' + journal}>
+                                            {reversed
+                                                ? t('عكس التسوية', 'Settlement reversal')
+                                                : t('تسوية الضريبة', 'VAT settlement')}{' '}
+                                            #{journal}
+                                        </LinkForModule>
+                                    </p>
+                                ))}
+                            {eligible.includes(id) && close && !settlements.some(([key]) => key === id) && (
+                                <>
+                                    <p className="text-muted">
+                                        {t(
+                                            'اربط قيدًا يدويًا يطابق مبالغ المدخلات والمخرجات وصافي التسوية بتاريخ نهاية الفترة أو بعدها. لا يُنشئ الربط قيدًا جديدًا.',
+                                            'Link a manual journal matching input, output and net settlement amounts dated on or after the period end. Linking creates no additional entry.',
+                                        )}
+                                    </p>
+                                    {action('settle', start, end, id)}
+                                </>
+                            )}
+                            {reopen &&
+                                state === 'closed' &&
+                                (settlements.filter(([key]) => key === id).length === 1
+                                    ? action('reverse_settlement', start, end, id)
+                                    : action('reopen', start, end, id))}
                         </div>
                     ))}
                 </section>

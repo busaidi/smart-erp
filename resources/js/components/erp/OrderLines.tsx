@@ -57,7 +57,10 @@ type Row = {
     expenses: string;
     spec: Spec;
 };
+type TaxSelection = 'automatic' | 'manual' | 'flexible';
 export type Editor = {
+    selection: { company: TaxSelection; overrides: [number, TaxSelection][] };
+    issue: { stage: 'drafts' | 'single' | 'grouped'; allowed: string[]; selection: TaxSelection };
     items: Product[];
     rows: Row[];
     taxes: Tax[];
@@ -65,11 +68,14 @@ export type Editor = {
     today: string;
     revision: string;
     terms: number | null;
+    agreed_due: string | null;
+    installments: { due: string; percent: string }[];
     rebate: string;
     enabled: boolean;
     legacy: string | null;
     warehouses: [number, string][];
     balances: [number, number, string, number][];
+    suggestion: 'manual' | 'oldest' | 'expiry';
 };
 const zero = new D(0);
 const num = (v: string | number) => new D(v || 0);
@@ -184,17 +190,33 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                 Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, '0')).join(''),
         );
     const [warehouse, setWarehouse] = useState(e.warehouses[0]?.[0] ?? 1),
+        [schedule, setSchedule] = useState(e.installments.length > 0),
+        [parts, setParts] = useState(
+            e.installments.length
+                ? e.installments
+                : [
+                      { due: '', percent: '50' },
+                      { due: '', percent: '50' },
+                  ],
+        ),
+        [agreedDue, setAgreedDue] = useState(e.agreed_due ?? ''),
         [terms, setTerms] = useState(e.terms?.toString() ?? ''),
         [rebate, setRebate] = useState(e.rebate);
+    const selectionFor = (customer: number) =>
+        e.enabled ? (e.selection.overrides.find(([id]) => id === customer)?.[1] ?? e.selection.company) : 'flexible';
+    const selection = selectionFor(entity);
     const product = (id: number) => e.items.find((p) => p.id === id)!;
     function defaults(p: Product, customer: number): Spec {
         const vendor = p.vendors?.find((v) => v.vendor === customer);
         return {
             code: vendor?.code || p.code || p.sku || '',
             description: vendor?.description || p.description || p.name,
-            taxes: p.taxes.map((id) => e.maps.find(([who, from]) => who === customer && id === from)?.[2] ?? id),
+            taxes:
+                selectionFor(customer) === 'manual'
+                    ? []
+                    : p.taxes.map((id) => e.maps.find(([who, from]) => who === customer && id === from)?.[2] ?? id),
             fixed: false,
-            manual: false,
+            manual: selectionFor(customer) === 'manual',
             pack: false,
             discount: '0',
             share: '0',
@@ -211,6 +233,21 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
         })),
     );
     const [search, query] = useState('');
+    const [replacement, replace] = useState<{ row: number; item: number }>();
+    const taxDescription = (ids: number[], on: string) => {
+        const names = ids.map((id) => {
+            const tax = e.taxes.find((x) => x.id === id);
+            if (!tax) return '#' + id;
+            return (
+                tax.code + (tax.method === 'group' ? '' : ' ' + tax.amount + (tax.method === 'fixed' ? ' OMR' : '%'))
+            );
+        });
+        const issue = lineTaxIssue(ids, e.taxes, on, false, ar);
+        return [names.join(' + ') || t('بدون تصنيف', 'Unclassified'), issue ? t('غير صالح', 'Invalid selection') : '']
+            .filter(Boolean)
+            .join(' · ');
+    };
+    const savedRows = new Map(e.rows.map((row) => [row.id, row]));
     const section = useRef<HTMLElement>(null);
     const dirty = useRef(false);
     useEffect(() => {
@@ -228,11 +265,10 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                 const changes = rows.flatMap((r, index) => {
                     const before = r.spec,
                         after = defaults(product(r.item), next);
-                    const format = (s: Spec) =>
-                        [s.code, s.description, ...s.taxes.map((id) => e.taxes.find((x) => x.id === id)?.code)].join(
-                            ' · ',
-                        );
-                    return format(before) === format(after)
+                    const format = (s: Spec) => [s.code, s.description, taxDescription(s.taxes, day)].join(' · ');
+                    return !before.manual &&
+                        before.taxes.join() === after.taxes.join() &&
+                        format(before) === format(after)
                         ? []
                         : [`${index + 1}: ${format(before)} → ${format(after)}`];
                 });
@@ -240,8 +276,8 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                     changes.length &&
                     !window.confirm(
                         t(
-                            'تغيير الجهة سيعيد تحميل الأكواد والأوصاف والضرائب لكل البنود. متابعة؟',
-                            'Changing party resets item codes, descriptions and taxes. Continue?',
+                            'تغيير الجهة يعيد تحميل الأكواد والأوصاف. سنحتفظ بالاختيارات اليدوية للمراجعة ما لم تفرض السياسة الاختيار التلقائي. راجع أدناه القيم الحالية وقواعد الجهة الجديدة. متابعة؟',
+                            'Changing party updates codes and descriptions. Manual taxes stay for review unless automatic selection is mandatory. Compare current values and new party rules below. Continue?',
                         ) +
                             '\n' +
                             changes.slice(0, 8).join('\n') +
@@ -255,14 +291,15 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                 set(
                     rows.map((r) => {
                         const original = defaults(product(r.item), next);
+                        const keep = r.spec.manual && selectionFor(next) !== 'automatic' && can;
                         return {
                             ...r,
                             spec: {
                                 ...r.spec,
                                 description: original.description,
                                 code: original.code,
-                                taxes: original.taxes,
-                                manual: false,
+                                taxes: keep ? r.spec.taxes : original.taxes,
+                                manual: keep || original.manual,
                                 reason: '',
                             },
                         };
@@ -293,7 +330,7 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
             form.removeEventListener('submit', submit);
             window.removeEventListener('beforeunload', before);
         };
-    }, [entity, rows, e, ar]);
+    }, [entity, rows, e, ar, day, can]);
     const choices = e.items.filter((p) =>
         [p.name, p.sku, p.barcode, p.pack_barcode, defaults(p, entity).code].some((s) =>
             s?.toLowerCase().includes(search.trim().toLowerCase()),
@@ -377,7 +414,9 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
             },
         })),
         revision: e.revision,
-        terms: terms === '' ? null : Number(terms),
+        installments: schedule ? parts : [],
+        agreed_due: schedule ? null : agreedDue || null,
+        terms: schedule || terms === '' ? null : Number(terms),
         rebate: rebate || '0',
         key,
     });
@@ -445,17 +484,118 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                         min="0"
                         max="3650"
                         placeholder={t('حسب الجهة', 'From party')}
+                        disabled={schedule}
                         value={terms}
-                        onChange={(ev) => setTerms(ev.target.value)}
+                        onChange={(ev) => {
+                            setTerms(ev.target.value);
+                            if (ev.target.value) setAgreedDue('');
+                        }}
+                    />
+                </label>
+                <label>
+                    {t('أو تاريخ الاستحقاق المتفق عليه', 'Or agreed due date')}
+                    <LineInput
+                        type="date"
+                        min={day}
+                        className={fieldClass}
+                        disabled={schedule}
+                        value={agreedDue}
+                        onChange={(ev) => {
+                            setAgreedDue(ev.target.value);
+                            if (ev.target.value) setTerms('');
+                        }}
                     />
                 </label>
                 <p className="pb-3 text-muted">
                     {e.enabled
-                        ? t('ضرائب حسب المادة', 'Item taxes')
+                        ? selection === 'automatic'
+                            ? t('ضريبة المادة تلقائية ومقفلة', 'Automatic item taxes locked')
+                            : selection === 'manual'
+                              ? t(
+                                    'اختر الضرائب يدويًا لكل بند وأدخل السبب',
+                                    'Select taxes manually for each line and give the reason',
+                                )
+                              : t('ضرائب حسب المادة', 'Item taxes')
                         : e.legacy != null
                           ? `${t('نسبة موحدة', 'Flat rate')} ${e.legacy}%`
                           : t('الضريبة معطّلة', 'Tax disabled')}
                 </p>
+            </div>
+            <div className="space-y-3 rounded-lg border border-line p-3">
+                <label className="flex items-center gap-2 font-semibold">
+                    <input type="checkbox" checked={schedule} onChange={(ev) => setSchedule(ev.target.checked)} />
+                    {t('جدول أقساط لكل فاتورة', 'Installment schedule for each invoice')}
+                </label>
+                {schedule && (
+                    <>
+                        <p className="text-muted">
+                            {t(
+                                'أدخل تواريخ متصاعدة ونسبًا مجموعها 100٪. يوزع السداد على الأقدم أولًا.',
+                                'Enter increasing dates and shares totaling 100%. Payments cover the oldest installment first.',
+                            )}
+                        </p>
+                        {parts.map((part, index) => (
+                            <div className="grid items-end gap-2 sm:grid-cols-3" key={index}>
+                                <label>
+                                    {t('استحقاق القسط', 'Installment due')} {index + 1}
+                                    <LineInput
+                                        className={fieldClass}
+                                        required
+                                        min={day}
+                                        type="date"
+                                        value={part.due}
+                                        onChange={(ev) =>
+                                            setParts(
+                                                parts.map((p, i) => (i === index ? { ...p, due: ev.target.value } : p)),
+                                            )
+                                        }
+                                    />
+                                </label>
+                                <label>
+                                    {t('النسبة', 'Share')} %
+                                    <LineInput
+                                        className={fieldClass}
+                                        required
+                                        type="number"
+                                        step="0.001"
+                                        min="0.001"
+                                        max="100"
+                                        value={part.percent}
+                                        onChange={(ev) =>
+                                            setParts(
+                                                parts.map((p, i) =>
+                                                    i === index ? { ...p, percent: ev.target.value } : p,
+                                                ),
+                                            )
+                                        }
+                                    />
+                                </label>
+                                <button
+                                    type="button"
+                                    className={secondaryButton}
+                                    disabled={parts.length <= 2}
+                                    onClick={() => setParts(parts.filter((_, i) => index !== i))}
+                                >
+                                    {t('حذف القسط', 'Remove installment')}
+                                </button>
+                            </div>
+                        ))}
+                        <div className="flex flex-wrap items-center gap-3">
+                            <button
+                                type="button"
+                                className={secondaryButton}
+                                disabled={parts.length >= 120}
+                                onClick={() => setParts([...parts, { due: '', percent: '' }])}
+                            >
+                                {t('إضافة قسط', 'Add installment')}
+                            </button>
+                            <span>
+                                {t('المجموع', 'Total')}{' '}
+                                <bdi>{parts.reduce((sum, p) => sum.plus(p.percent || 0), new D(0)).toString()}%</bdi>
+                            </span>
+                        </div>
+                    </>
+                )}
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
                 <input
@@ -510,7 +650,41 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                     e.balances.find(([item, wh, tag]) => item === p.id && wh === r.warehouse && tag === r.tag)?.[3] ??
                     0;
                 const { net: n, tax: a, qty } = preview[i];
+                const lot =
+                    sale && p.tracking === 'batch' && e.suggestion !== 'manual'
+                        ? e.balances.find(
+                              ([item, wh, tag, free]) =>
+                                  item === p.id && wh === r.warehouse && tag && free >= Number(qty),
+                          )
+                        : undefined;
                 const original = defaults(p, entity);
+                const saved = r.id ? savedRows.get(r.id) : undefined;
+                const priorDay = date ?? e.today;
+                const review =
+                    saved?.spec?.manual &&
+                    (saved.item !== r.item ||
+                        day !== priorDay ||
+                        entity !== party ||
+                        saved.spec.taxes.join() !== s.taxes.join());
+                const candidate =
+                    replacement?.row === r.rowKey && replacement.item ? product(replacement.item) : undefined;
+                const changeItem = (next: Product, keep: boolean) => {
+                    const spec = defaults(next, entity);
+                    if (keep) {
+                        spec.manual = selection === 'manual' || spec.taxes.join() !== s.taxes.join();
+                        spec.taxes = s.taxes;
+                    }
+                    update({
+                        item: next.id,
+                        spec,
+                        qty: '1',
+                        tag: '',
+                        expires: null,
+                        expenses: '0',
+                        price: resolvePolicy(pricing, entity, next.id).price ?? '',
+                    });
+                    replace(undefined);
+                };
                 return (
                     <article
                         data-line={i}
@@ -544,6 +718,99 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                                 </button>
                             </div>
                         </div>
+                        {e.items.length > 1 && (
+                            <button
+                                type="button"
+                                className="underline"
+                                onClick={() => replace({ row: r.rowKey, item: 0 })}
+                            >
+                                {t('تغيير المادة', 'Change item')}
+                            </button>
+                        )}
+                        {replacement?.row === r.rowKey && (
+                            <fieldset className="space-y-2 rounded-md bg-soft p-3" data-change-item="">
+                                <legend>{t('مراجعة المادة البديلة', 'Review replacement item')}</legend>
+                                <select
+                                    className={fieldClass}
+                                    aria-label={t('المادة البديلة', 'Replacement item')}
+                                    value={replacement.item}
+                                    onChange={(ev) => replace({ row: r.rowKey, item: Number(ev.target.value) })}
+                                >
+                                    <option value={0} disabled>
+                                        {t('اختر المادة', 'Choose item')}
+                                    </option>
+                                    {e.items
+                                        .filter((other) => other.id !== r.item)
+                                        .map((other) => (
+                                            <option key={other.id} value={other.id}>
+                                                {other.name} · {defaults(other, entity).code}
+                                            </option>
+                                        ))}
+                                </select>
+                                {candidate && (
+                                    <>
+                                        <p>
+                                            {t(
+                                                'ستعود الكمية إلى وحدة واحدة وتُعاد تهيئة السعر والخصم والتتبع والمصاريف.',
+                                                'Quantity resets to one unit. Price, discount, tracking and expenses reset.',
+                                            )}
+                                        </p>
+                                        {e.enabled && (
+                                            <div className="space-y-1 wrap-anywhere">
+                                                <p>
+                                                    {p.name} · {taxDescription(s.taxes, day)}
+                                                </p>
+                                                <p>
+                                                    {candidate.name} ·{' '}
+                                                    {taxDescription(defaults(candidate, entity).taxes, day)}
+                                                </p>
+                                            </div>
+                                        )}
+                                        <button
+                                            type="button"
+                                            className="me-4 underline"
+                                            onClick={() => changeItem(candidate, false)}
+                                        >
+                                            {t('تطبيق إعدادات المادة', 'Apply item settings')}
+                                        </button>
+                                        {e.enabled &&
+                                            s.manual &&
+                                            can &&
+                                            selection !== 'automatic' &&
+                                            !lineTaxIssue(s.taxes, e.taxes, day, true, ar) && (
+                                                <button
+                                                    type="button"
+                                                    className="me-4 underline"
+                                                    onClick={() => changeItem(candidate, true)}
+                                                >
+                                                    {t('تغيير المادة وإبقاء الضرائب', 'Change item and keep taxes')}
+                                                </button>
+                                            )}
+                                    </>
+                                )}
+                                <button type="button" className="underline" onClick={() => replace(undefined)}>
+                                    {t('إلغاء', 'Cancel')}
+                                </button>
+                            </fieldset>
+                        )}
+                        {e.enabled && (review || (s.manual && (day !== priorDay || entity !== party))) && (
+                            <div data-tax-review="" className="space-y-1 rounded-md bg-soft p-3 wrap-anywhere">
+                                <p className="font-semibold">
+                                    {t('راجع اختيار الضريبة قبل الحفظ', 'Review tax selection before saving')}
+                                </p>
+                                <p>
+                                    {t('السابق', 'Previous')} · {priorDay} ·{' '}
+                                    {taxDescription(saved?.spec?.taxes ?? s.taxes, priorDay)}
+                                </p>
+                                <p>
+                                    {t('الحالي', 'Current')} · {day} · {taxDescription(s.taxes, day)}
+                                </p>
+                                <p>
+                                    {t('قواعد المادة والجهة', 'Item and party rules')} ·{' '}
+                                    {taxDescription(original.taxes, day)}
+                                </p>
+                            </div>
+                        )}
                         <details open data-fields="" className="space-y-2">
                             <summary className="cursor-pointer py-1 text-muted wrap-anywhere">
                                 {t('تفاصيل السطر', 'Line details')} ·{' '}
@@ -686,6 +953,18 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                                         />
                                     </label>
                                 )}
+                                {lot && r.tag !== lot[2] && (
+                                    <button
+                                        type="button"
+                                        className={secondaryButton}
+                                        onClick={() => update({ tag: lot[2] })}
+                                    >
+                                        {e.suggestion === 'expiry'
+                                            ? t('اقتراح الأقرب انتهاءً', 'Suggest earliest expiry')
+                                            : t('اقتراح الأقدم دخولًا', 'Suggest first received')}{' '}
+                                        · <bdi>{lot[2]}</bdi> ({lot[3]})
+                                    </button>
+                                )}
                                 {!sale && p.tracking === 'batch' && (
                                     <label className="col-span-2">
                                         {t('الصلاحية', 'Expiry')}
@@ -715,14 +994,15 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                                     <div className="col-span-2 space-y-2">
                                         <TaxPicker
                                             taxes={taxes}
-                                            issue={lineTaxIssue(s.taxes, e.taxes, day, false, ar)}
+                                            issue={lineTaxIssue(s.taxes, e.taxes, day, selection === 'manual', ar)}
                                             title={t('الضرائب', 'Taxes')}
                                             ids={s.taxes}
-                                            disabled={!can}
+                                            disabled={!can || selection === 'automatic'}
                                             change={(ids) =>
                                                 spec({
                                                     taxes: ids,
-                                                    manual: ids.join() !== original.taxes.join(),
+                                                    manual:
+                                                        selection === 'manual' || ids.join() !== original.taxes.join(),
                                                 })
                                             }
                                         />
@@ -735,21 +1015,41 @@ export default function OrderLines({ sale, party, date }: { sale: boolean; party
                                                     {e.taxes.find((x) => x.id === to)?.code} · {why}
                                                 </p>
                                             ))}
-                                        {s.manual && can && (
+                                        {selection === 'automatic' && s.taxes.join() !== original.taxes.join() && (
+                                            <button
+                                                type="button"
+                                                className="underline"
+                                                onClick={() =>
+                                                    spec({
+                                                        taxes: original.taxes,
+                                                        manual: false,
+                                                        reason: '',
+                                                    })
+                                                }
+                                            >
+                                                {t('تطبيق الضرائب التلقائية الحالية', 'Apply current automatic taxes')}
+                                            </button>
+                                        )}
+                                        {(review ||
+                                            ((s.manual || selection === 'manual') &&
+                                                selection !== 'automatic' &&
+                                                can)) && (
                                             <>
-                                                <button
-                                                    className="underline"
-                                                    type="button"
-                                                    onClick={() =>
-                                                        spec({
-                                                            taxes: original.taxes,
-                                                            manual: false,
-                                                            reason: '',
-                                                        })
-                                                    }
-                                                >
-                                                    {t('استعادة ضرائب المادة', 'Restore item taxes')}
-                                                </button>
+                                                {s.manual && selection === 'flexible' && can && (
+                                                    <button
+                                                        className="underline"
+                                                        type="button"
+                                                        onClick={() =>
+                                                            spec({
+                                                                taxes: original.taxes,
+                                                                manual: false,
+                                                                reason: '',
+                                                            })
+                                                        }
+                                                    >
+                                                        {t('استعادة ضرائب المادة', 'Restore item taxes')}
+                                                    </button>
+                                                )}
                                                 <LineInput
                                                     required
                                                     className={fieldClass}

@@ -28,7 +28,14 @@ export type Tax = {
 };
 export const live = (tax: Tax, date: string) => tax.active && tax.starts <= date && (!tax.ends || tax.ends >= date);
 // Check children too. A group can outlive one of its components.
-export function lineTaxIssue(ids: number[], catalog: Tax[], date: string, invoice: boolean, ar: boolean) {
+export function lineTaxIssue(
+    ids: number[],
+    catalog: Tax[],
+    date: string,
+    requireClassification: boolean,
+    ar: boolean,
+    allowed?: string[],
+) {
     const seen = new Set<number>();
     let classified = false;
     const byId = (id: number) => catalog.find((t) => t.id === id);
@@ -45,17 +52,19 @@ export function lineTaxIssue(ids: number[], catalog: Tax[], date: string, invoic
             if (seen.has(child))
                 return ar ? 'الضريبة مكررة مباشرة أو ضمن مجموعة.' : 'A tax appears twice, directly or in a group.';
             seen.add(child);
+            if (allowed && (!allowed.includes(tax.category) || ['import', 'reverse'].includes(tax.category)))
+                return ar
+                    ? 'تصنيف الضريبة غير متاح للإصدار في هذه الشركة.'
+                    : 'This VAT category is unavailable for invoicing in this company.';
             if (tax.category === 'extra') continue;
             if (classified)
                 return ar ? 'اختر تصنيف ضريبة قيمة مضافة واحدًا فقط.' : 'Choose only one VAT classification.';
-            if (invoice && tax.category === 'import')
-                return ar ? 'فوترة الاستيراد غير متاحة.' : 'Import invoicing is unavailable.';
             classified = true;
         }
     }
     if (seen.size > 12) return ar ? 'الحد الأقصى 12 ضريبة للسطر.' : 'A line supports up to 12 taxes.';
-    if (invoice && !classified)
-        return ar ? 'اختر تصنيف ضريبة القيمة المضافة قبل الإصدار.' : 'Choose a VAT classification before issuing.';
+    if (requireClassification && !classified)
+        return ar ? 'اختر تصنيف ضريبة القيمة المضافة.' : 'Choose a VAT classification.';
     return '';
 }
 export function TaxPicker({

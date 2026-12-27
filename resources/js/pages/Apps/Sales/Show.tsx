@@ -22,7 +22,7 @@ import {
 import { primaryButton, secondaryButton } from '../../../components/public/buttons';
 import SelectField from '../../../components/SelectField';
 import StatusBanner from '../../../components/StatusBanner';
-import TradeDocuments, { useSaleOffers } from '../../../components/erp/TradeDocuments';
+import TradeDocuments, { useSaleOffers, useTradeTerms } from '../../../components/erp/TradeDocuments';
 import { kindLabel, salesStatusLabels } from '../../../content/erp';
 import { useLocale } from '../../../i18n';
 import PublicLayout from '../../../layouts/PublicLayout';
@@ -30,6 +30,7 @@ import { formatAmount, formatDate, formatNumber } from '../../../lib/format';
 import type { InventoryItem, SalesOrder, SalesOrderItem, SalesOrderStatus } from '../../../types/erp';
 
 interface Props {
+    billing: { credit_mode: string | null };
     can_cancel: boolean;
     can_delete: boolean;
     order: SalesOrder;
@@ -397,11 +398,11 @@ function AddItemForm({
     );
 }
 
-export default function SalesShow({ order, items, inventory, total, can_cancel, can_delete }: Props) {
+export default function SalesShow({ billing, order, items, inventory, total, can_cancel, can_delete }: Props) {
     const { specs, fullEditor } = useSavedLines();
     const locale = useLocale();
     const t = copy[locale];
-    const statusForm = useForm({ status: '' });
+    const statusForm = useForm({ status: '', credit_reason: '' });
     const statusLabel = kindLabel(salesStatusLabels, locale, order.status);
     const isDraft = usePermission('sales.update') && order.status === 'draft';
     const canApprove = usePermission('sales.approve');
@@ -411,12 +412,14 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
     const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
 
     const transitions: Transition[] = [];
+    const terms = useTradeTerms();
 
     if (order.status === 'draft') {
         if (items.length && !needsQuote)
             transitions.push({ status: 'confirmed', label: t.confirmLabel, primary: true });
     } else if (order.status === 'confirmed') {
-        if (items.length) transitions.push({ status: 'fulfilled', label: t.fulfillLabel, primary: true });
+        if (items.length && terms.can_finish)
+            transitions.push({ status: 'fulfilled', label: t.fulfillLabel, primary: true });
     }
 
     if (can_cancel) transitions.push({ status: 'cancelled', label: t.cancelLabel, primary: false });
@@ -437,7 +440,7 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
 
     const changeStatus = (status: SalesOrderStatus) => {
         statusForm.clearErrors();
-        statusForm.transform(() => ({ status }));
+        statusForm.transform(({ credit_reason }) => ({ status, credit_reason }));
         statusForm.post(`/sales/${order.id}/status`, { preserveScroll: true });
     };
 
@@ -520,6 +523,18 @@ export default function SalesShow({ order, items, inventory, total, can_cancel, 
                                         : 'A delivery or invoice prevents cancellation. Use a return or credit note to correct this order.'}
                                 </p>
                             )}
+                            {!needsQuote &&
+                                canApprove &&
+                                order.status === 'draft' &&
+                                billing.credit_mode === 'review' && (
+                                    <FormField
+                                        label={locale === 'ar' ? 'سبب الاستثناء الائتماني' : 'Credit exception reason'}
+                                        name="credit_reason"
+                                        value={statusForm.data.credit_reason}
+                                        onChange={(event) => statusForm.setData('credit_reason', event.target.value)}
+                                        maxLength={200}
+                                    />
+                                )}
                             {statusForm.errors.status && (
                                 <p
                                     role="alert"

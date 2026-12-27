@@ -348,6 +348,15 @@ async fn advance_billing_delivery_collection_and_reversal(app: Application) -> l
                 .unwrap(),
         );
     }
+    // Model a previous-month advance without exposing a backdating control.
+    let previous = db::query!("SELECT (date_trunc('month',now() AT TIME ZONE 'Asia/Muscat')::date - 1)")
+        .scalar::<laravel::time::civil::Date>()
+        .await?
+        .unwrap();
+    db::query!("UPDATE trade_documents SET issued={previous},due={previous},tax_date={previous} WHERE sale_id={lid}")
+        .update()
+        .await?;
+    db::query!("UPDATE journal_entries j SET entry_date={previous} FROM journal_sources s JOIN trade_documents d ON s.source_kind='document' AND s.source_id=d.id WHERE d.sale_id={lid} AND j.id=s.journal_id").update().await?;
     assert_eq!(balance("deferred").await?, -1000);
     let first = ids[0];
     let journal =
@@ -423,5 +432,88 @@ async fn advance_billing_delivery_collection_and_reversal(app: Application) -> l
         .assert_redirect_to(URL);
     assert_eq!(balance("receivable").await?, 1000);
     assert_eq!(balance("cash").await?, 0);
+    let movement = db::query!("SELECT id FROM inventory_movements WHERE source='sale' AND line_id={lid}")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    for (kind, original) in [("return", movement), ("note", first)] {
+        app.post(format!("{page}/documents")).acting_as(&admin)
+            .json(json!({"kind":kind,"original_id":original,"line_id":lid,"quantity":2,"expected":0,"reason":"Partial return"}))
+            .await.assert_redirect_to(&page);
+        assert_eq!(balance("deferred").await?, if kind == "return" { -200 } else { 0 });
+        assert_eq!(balance("sales").await?, -800);
+        assert_eq!(balance("cost").await?, 480);
+        assert_eq!(balance("unbilled").await?, 0);
+    }
+    assert_eq!(balance("receivable").await?, 800);
+    assert_eq!(db::query!("SELECT sum(l.credit-l.debit)::bigint FROM journal_entry_lines l JOIN journal_entries j ON j.id=l.journal_entry_id JOIN posting_accounts a ON a.account_id=l.account_id WHERE a.purpose='deferred' AND j.entry_date={previous}").scalar::<i64>().await?,Some(1000));
+    Ok(())
+}
+
+#[laravel::test]
+async fn source_journal_waits_for_independent_review_and_locks_payment(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().with_role("admin").create().await?;
+    let reviewer = User::factory().with_role("admin").create().await?;
+    activate().await?;
+    for key in ["document_posting", "bank_review"] {
+        app.post("/admin/settings/policies")
+            .acting_as(&admin)
+            .json(json!({"key":key,"value":"independent","reason":"separate duties"}))
+            .await
+            .assert_redirect_to("/admin/settings/policies");
+    }
+    let date = app::http::handlers::posting::today().await?;
+    let mut entry = app::http::handlers::posting::Entry::default();
+    entry.pair("receivable", "sales", Decimal::from(10));
+    entry.post("document", 123, admin.id, date).await?;
+    assert_eq!(balance("sales").await?, 0);
+    let journal = db::query!("SELECT journal_id FROM journal_sources WHERE source_kind='document' AND source_id=123")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    let url = format!("/accounting/entries/{journal}");
+    let transfer = json!({"reference":"Waiting","kind":"transfer","fund":"bank","destination":"cash","description":"test","amount":"10","entry_date":date});
+    app.post(URL)
+        .acting_as(&admin)
+        .json(transfer.clone())
+        .await
+        .assert_invalid(&["status"]);
+    app.delete(&url).acting_as(&admin).await.assert_invalid(&["status"]);
+    app.post(format!("{url}/post"))
+        .acting_as(&admin)
+        .json(json!({"revision":1}))
+        .await
+        .assert_invalid(&["status"]);
+    app.post(format!("{url}/post"))
+        .acting_as(&reviewer)
+        .json(json!({"revision":1}))
+        .await
+        .assert_redirect_to(&url);
+    app.post(format!("{url}/post"))
+        .acting_as(&reviewer)
+        .json(json!({"revision":1}))
+        .await
+        .assert_invalid(&["status"]);
+    assert_eq!(balance("sales").await?, -10);
+    app.post(URL)
+        .acting_as(&admin)
+        .json(transfer)
+        .await
+        .assert_redirect_to(URL);
+    let id = db::query!("SELECT id FROM treasury_vouchers WHERE reference='Waiting'")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    let request = json!({"action":"match","amount":"-10","id":id,"reason":"bank statement"});
+    app.post(format!("{URL}/corrections"))
+        .acting_as(&admin)
+        .json(request.clone())
+        .await
+        .assert_invalid(&["status"]);
+    app.post(format!("{URL}/corrections"))
+        .acting_as(&reviewer)
+        .json(request)
+        .await
+        .assert_redirect_to(URL);
     Ok(())
 }

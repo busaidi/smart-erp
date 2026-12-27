@@ -1,4 +1,4 @@
-import { Form } from '@inertiajs/react';
+import { Form, usePage } from '@inertiajs/react';
 import D from 'decimal.js';
 import { useState } from 'react';
 import { useLocale } from '../../i18n';
@@ -7,24 +7,57 @@ import { fieldClass } from './styles';
 import { primaryButton } from '../public/buttons';
 import { TaxPicker, live, lineTaxIssue } from './TaxPicker';
 import { estimate, LineInput, type Editor } from './OrderLines';
-import type { Doc } from './TradeDocuments';
+import type { Doc, TradeTerms } from './TradeDocuments';
 
-export default function InvoiceBatch({
-    editor: e,
-    docs,
-    sale,
-    base,
-    party,
-}: {
+type BatchProps = {
     editor: Editor;
+    terms: TradeTerms;
     docs: Doc[];
     sale: boolean;
     base: string;
     party: number;
-}) {
+};
+
+export default function InvoiceBatch(props: BatchProps) {
+    const ar = useLocale() === 'ar';
+    const [choice, choose] = useState<number>();
+    const { terms, sale } = props;
+    const { billing } = usePage<{ billing: { reviews: { lines: { delivery_id?: number | null }[] }[] } }>().props;
+    if (terms.invoice !== 'delivery') return <InvoiceForm {...props} />;
+    const pending = new Set(billing.reviews.map((review) => review.lines[0]?.delivery_id));
+    const ids = Object.keys(terms.deliveries)
+        .map(Number)
+        .filter((id) => !pending.has(id));
+    const delivery = choice && ids.includes(choice) ? choice : ids[0];
+    if (!delivery) return null;
+    const label = sale ? (ar ? 'التسليم' : 'Delivery') : ar ? 'الاستلام' : 'Receipt';
+    return (
+        <>
+            <label className="mt-3 block">
+                {label}
+                <select
+                    value={delivery}
+                    className={fieldClass}
+                    onChange={(event) => choose(Number(event.target.value))}
+                >
+                    {ids.map((id) => (
+                        <option key={id} value={id}>
+                            {label} #{id} · {Object.keys(terms.deliveries[id]).length} {ar ? 'بنود' : 'lines'}
+                        </option>
+                    ))}
+                </select>
+            </label>
+            <InvoiceForm key={delivery} {...props} delivery={delivery} />
+        </>
+    );
+}
+function InvoiceForm({ editor: e, terms, docs, sale, base, party, delivery }: BatchProps & { delivery?: number }) {
+    const whole = terms.invoice === 'order' || delivery !== undefined;
     const ar = useLocale() === 'ar',
         t = (a: string, b: string) => (ar ? a : b);
-    const can = usePermission(sale ? 'sales.tax_override' : 'purchases.tax_override');
+    const { billing } = usePage<{ billing: { review_invoice_credit: boolean } }>().props;
+    const can =
+        usePermission(sale ? 'sales.tax_override' : 'purchases.tax_override') && e.issue.selection !== 'automatic';
     const [date, day] = useState(e.today),
         [reference, ref] = useState('');
     const [rows, set] = useState(() =>
@@ -35,7 +68,8 @@ export default function InvoiceBatch({
                 const expected = docs
                     .filter((d) => d.kind === 'invoice' && (d.sale_id ?? d.purchase_id) === line)
                     .reduce((n, d) => n + d.quantity, 0);
-                const remaining = Number(r.qty) - expected;
+                const remaining =
+                    delivery === undefined ? terms.lines[line].invoice : (terms.deliveries[delivery][line] ?? 0);
                 const defaults = p.taxes.map(
                     (id) => e.maps.find(([who, from]) => who === party && id === from)?.[2] ?? id,
                 );
@@ -58,7 +92,15 @@ export default function InvoiceBatch({
     );
     if (!rows.length) return null;
     const selected = rows.filter((v) => v.qty > 0);
+    const review =
+        !sale &&
+        selected.some(
+            (v) =>
+                (terms.variance === 'review' && !new D(v.price || 0).eq(v.r.price)) ||
+                (e.enabled && terms.tax_review && v.ids.join() !== v.taxes.join()),
+        );
     const batch = {
+        delivery_id: delivery,
         date,
         reference,
         rows: selected.map((v) => ({
@@ -143,8 +185,10 @@ export default function InvoiceBatch({
                     {t('الكمية للفوترة', 'Quantity to bill')}
                     <LineInput
                         type="number"
-                        min={0}
+                        min={whole ? v.remaining : 0}
                         max={v.remaining}
+                        readOnly={whole}
+                        step={terms.invoice === 'partial' ? 1 : v.remaining}
                         className={fieldClass}
                         value={v.qty}
                         onChange={(ev) => change({ qty: Number(ev.target.value) })}
@@ -169,7 +213,7 @@ export default function InvoiceBatch({
                         <TaxPicker
                             title={t('ضرائب الفاتورة', 'Invoice taxes')}
                             taxes={options}
-                            issue={v.qty > 0 ? lineTaxIssue(v.taxes, e.taxes, date, true, ar) : ''}
+                            issue={v.qty > 0 ? lineTaxIssue(v.taxes, e.taxes, date, true, ar, e.issue.allowed) : ''}
                             ids={v.taxes}
                             change={(taxes) => change({ taxes })}
                             disabled={!can}
@@ -219,12 +263,23 @@ export default function InvoiceBatch({
                 <input type="hidden" name="quantity" value={selected[0]?.qty ?? 0} />
                 <input type="hidden" name="expected" value={selected[0]?.expected ?? 0} />
                 <input type="hidden" name="kind" value="invoice" />
+                {billing.review_invoice_credit && (
+                    <label>
+                        {t('سبب الاستثناء الائتماني عند التجاوز', 'Credit exception reason if over limit')}
+                        <input className={fieldClass} name="credit_reason" maxLength={200} />
+                    </label>
+                )}
                 <input type="hidden" name="batch" value={JSON.stringify(batch)} />
                 <p>
-                    {t(
-                        'أدخل صفرًا لتأجيل أي سطر. الفاتورة لا تحرّك المخزون.',
-                        'Set quantity to zero to skip a line. Invoicing does not move stock.',
-                    )}
+                    {whole
+                        ? t(
+                              'تُفوتر جميع البنود معًا. لا تحرّك الفوترة المخزون.',
+                              'Invoice all lines together. Invoicing does not move stock.',
+                          )
+                        : t(
+                              'أدخل صفرًا لتخطي البند. لا تحرّك الفوترة المخزون.',
+                              'Set quantity to zero to skip a line. Invoicing does not move stock.',
+                          )}
                 </p>
                 <div className="grid gap-4 sm:grid-cols-2">
                     <label>
@@ -251,6 +306,14 @@ export default function InvoiceBatch({
                         </label>
                     )}
                 </div>
+                {e.issue.stage === 'single' && (
+                    <p className="text-muted">
+                        {t(
+                            'الإصدار لبند واحد فقط. أدخل صفرًا للبنود الأخرى.',
+                            'Only one invoice line is allowed. Set all other quantities to zero.',
+                        )}
+                    </p>
+                )}
                 {fields}
                 {[...buckets].map(([bucket, amount]) => (
                     <p key={bucket} className="flex flex-wrap justify-between gap-2 text-sm text-muted">
@@ -262,8 +325,13 @@ export default function InvoiceBatch({
                     <strong>
                         {t('الإجمالي التقديري', 'Estimated total')} <bdi dir="ltr">{total.toFixed(3)} OMR</bdi>
                     </strong>
-                    <button disabled={!selected.length} className={primaryButton}>
-                        {t('إصدار فاتورة واحدة', 'Issue single invoice')}
+                    <button
+                        disabled={!selected.length || (e.issue.stage === 'single' && selected.length > 1)}
+                        className={primaryButton}
+                    >
+                        {review
+                            ? t('إرسال الفاتورة للمراجعة', 'Submit invoice for review')
+                            : t('إصدار فاتورة واحدة', 'Issue single invoice')}
                     </button>
                 </div>
             </Form>
@@ -272,9 +340,11 @@ export default function InvoiceBatch({
 }
 
 export function InvoicePrint({ docs }: { docs: Doc[] }) {
-    const ar = useLocale() === 'ar',
-        t = (a: string, b: string) => (ar ? a : b);
     const d = docs[0];
+    const locale = useLocale();
+    const language = d.document_language ?? locale;
+    const ar = language !== 'en';
+    const t = (a: string, b: string) => (language === 'bilingual' ? a + ' / ' + b : ar ? a : b);
     const sources: Record<string, string> = {
         order: t('الأمر المعتمد', 'Approved order'),
         invoice: t('تعديل في الفاتورة', 'Invoice override'),
@@ -290,12 +360,24 @@ export function InvoicePrint({ docs }: { docs: Doc[] }) {
     return (
         <details className="rounded-lg border border-line p-4">
             <summary className="cursor-pointer font-semibold">
-                {t('فاتورة', 'Invoice')} <bdi dir="ltr">#{d.id}</bdi> · {t('عدد البنود', 'Lines')}: {docs.length} ·{' '}
-                <bdi dir="ltr">{sum('net').plus(sum('tax')).toFixed(3)} OMR</bdi>
+                {t('فاتورة', 'Invoice')} <bdi dir="ltr">#{d.invoice_number ?? d.id}</bdi> · {t('عدد البنود', 'Lines')}:{' '}
+                {docs.length} · <bdi dir="ltr">{sum('net').plus(sum('tax')).toFixed(3)} OMR</bdi>
             </summary>
-            <div id={`sheet-${d.id}`} className="my-4 space-y-3 wrap-anywhere">
+            <div
+                dir={ar ? 'rtl' : 'ltr'}
+                lang={ar ? 'ar' : 'en'}
+                id={`sheet-${d.id}`}
+                className="my-4 space-y-3 wrap-anywhere"
+            >
                 <h3 className="text-lg font-bold">
-                    {t('فاتورة', 'Invoice')} <bdi dir="ltr">#{d.id}</bdi>{' '}
+                    {t('فاتورة', 'Invoice')} <bdi dir="ltr">#{d.invoice_number ?? d.id}</bdi>{' '}
+                    {d.delivery_id && (
+                        <>
+                            {' '}
+                            · {d.sale_id ? t('التسليم', 'Delivery') : t('الاستلام', 'Receipt')}{' '}
+                            <bdi>#{d.delivery_id}</bdi>
+                        </>
+                    )}
                     {d.supplier_ref && (
                         <>
                             {' '}
@@ -307,9 +389,18 @@ export function InvoicePrint({ docs }: { docs: Doc[] }) {
                     {d.company} · {d.party}
                 </p>
                 <p>
-                    {t('الإصدار', 'Issued')} <bdi>{d.issued}</bdi> · {t('الاستحقاق', 'Due')} <bdi>{d.due}</bdi> ·{' '}
+                    {t('الإصدار', 'Issued')} <bdi>{d.issued}</bdi> ·{' '}
+                    {d.installments ? t('أول استحقاق', 'First due') : t('الاستحقاق', 'Due')} <bdi>{d.due}</bdi> ·{' '}
                     {t('تاريخ الضريبة', 'Tax date')} <bdi>{d.tax_date}</bdi>
                 </p>
+                {d.installments?.map((part) => (
+                    <p key={part.due}>
+                        {t('قسط', 'Installment')}{' '}
+                        <bdi>
+                            {part.due} · {part.amount} OMR
+                        </bdi>
+                    </p>
+                ))}
                 {docs.map((x) => (
                     <div className="break-inside-avoid border-t border-line pt-2" key={x.id}>
                         <strong>{x.product}</strong> ·{' '}

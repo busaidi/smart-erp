@@ -23,6 +23,10 @@ type Voucher = {
     reason: string | null;
 };
 type Props = {
+    installments: [number, string, string, string][];
+    issued: [number, string][];
+    allocation_order: string;
+    independent: boolean;
     today: string;
     enabled: boolean;
     parties: [number, string][];
@@ -39,6 +43,10 @@ const url = '/accounting/treasury';
 const panel = `${cardClass} space-y-4 p-6`;
 const form = 'grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-3';
 export default function Treasury({
+    installments,
+    issued,
+    allocation_order,
+    independent,
     today,
     enabled,
     parties,
@@ -56,7 +64,61 @@ export default function Treasury({
     const approve = usePermission('accounting.approve') && enabled;
     const { errors } = usePage().props;
     const [party, setParty] = useState(0);
+    const [recipient, setRecipient] = useState(0);
+    const [payment, setPayment] = useState('');
+    const [plan, setPlan] = useState<Record<string, string>>({});
+    const [bank, setBank] = useState('');
+    const [reference, setReference] = useState('');
+    const [statement, setStatement] = useState('');
+    const [statementDate, setStatementDate] = useState(today);
+    const [windowDays, setWindowDays] = useState(3);
     const [kind, setKind] = useState('receipt');
+    const dates = new Map(issued);
+    const schedule = new Map<number, Props['installments']>();
+    for (const part of installments) {
+        const rows = schedule.get(part[0]) ?? [];
+        rows.push(part);
+        schedule.set(part[0], rows);
+    }
+    const openItems = invoices.filter(
+        ([, id, sale, , , balance]) => id === recipient && sale === (kind === 'receipt') && Number(balance) > 0,
+    );
+    function suggest(order: string) {
+        let left = Math.round(Number(payment) * 1000);
+        const suggested: Record<string, string> = {};
+        const list = openItems.flatMap(([id, , , due, , balance]) => {
+            const parts = schedule.get(id);
+            if (order === 'due' && parts) return parts.map(([, date, , open]) => ({ id, date, open }));
+            return [{ id, date: order === 'issue' ? (dates.get(id) ?? due) : due, open: balance }];
+        });
+        for (const { id, open } of list.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)) {
+            if (!(left > 0)) break;
+            const amount = Math.min(left, Math.round(Number(open) * 1000));
+            if (amount <= 0) continue;
+            if (!suggested[id] && Object.keys(suggested).length >= 100) break;
+            const allocated = Math.round(Number(suggested[id] ?? 0) * 1000);
+            suggested[id] = ((allocated + amount) / 1000).toFixed(3);
+            left -= amount;
+        }
+        setPlan(suggested);
+    }
+    const planned = Object.entries(plan).filter(([, amount]) => Number(amount) > 0);
+    const remaining =
+        Math.round(Number(payment) * 1000) -
+        planned.reduce((sum, [, amount]) => sum + Math.round(Number(amount) * 1000), 0);
+    const candidates = vouchers.filter(
+        (v) =>
+            bank &&
+            statement !== '' &&
+            reference.trim() &&
+            !v.reversed_by &&
+            !v.payroll &&
+            v.reference.trim().toLowerCase() === reference.trim().toLowerCase() &&
+            (v.fund === bank || v.destination === bank) &&
+            !matches.some(([id, f]) => id === v.id && bank === f) &&
+            Math.abs(Date.parse(v.entry_date) - Date.parse(statementDate)) <= windowDays * 86400000 &&
+            Number(statement) === (v.kind === 'receipt' || bank === v.destination ? v.amount : -v.amount),
+    );
     const name = (id: number) => parties.find(([key]) => key === id)?.[1];
     const options = parties.map(([id, label]) => (
         <option key={id} value={id}>
@@ -136,7 +198,23 @@ export default function Treasury({
                                             {[
                                                 `#${doc}`,
                                                 `${name(id)} · ${side(sale)}`,
-                                                due,
+                                                schedule.has(doc) ? (
+                                                    <details>
+                                                        <summary className="cursor-pointer">
+                                                            {t('الأقساط', 'Installments')} · {due}
+                                                        </summary>
+                                                        {schedule.get(doc)?.map(([, date, amount, rest]) => (
+                                                            <p key={date}>
+                                                                <bdi>
+                                                                    {date} · {amount}
+                                                                </bdi>{' '}
+                                                                · {t('المتبقي', 'Open')} <bdi>{rest}</bdi>
+                                                            </p>
+                                                        ))}
+                                                    </details>
+                                                ) : (
+                                                    due
+                                                ),
                                                 total,
                                                 open,
                                                 Number(open) > 0 ? Math.max(days, 0) : 0,
@@ -164,14 +242,30 @@ export default function Treasury({
                     ))}
                 </div>
                 {approve && (
-                    <Form method="post" action={url} className={`${panel} ${form}`}>
+                    <Form
+                        method="post"
+                        action={url}
+                        disableWhileProcessing
+                        transform={(data) => ({
+                            ...data,
+                            allocations: planned.map(([invoice_id, amount]) => ({
+                                invoice_id: Number(invoice_id),
+                                amount,
+                            })),
+                        })}
+                        className={`${panel} ${form}`}
+                    >
                         <label>
                             {t('نوع السند', 'Voucher type')}
                             <select
                                 name="kind"
                                 className={fieldClass}
                                 value={kind}
-                                onChange={(e) => setKind(e.target.value)}
+                                onChange={(e) => {
+                                    setKind(e.target.value);
+                                    setPlan({});
+                                    setRecipient(0);
+                                }}
                             >
                                 {Object.entries(labels).map(([id, text]) => (
                                     <option key={id} value={id}>
@@ -187,7 +281,16 @@ export default function Treasury({
                         {['receipt', 'payment'].includes(kind) && (
                             <label>
                                 {t('الجهة', 'Party')}
-                                <select required name="entity_id" className={fieldClass} defaultValue={party || ''}>
+                                <select
+                                    required
+                                    name="entity_id"
+                                    className={fieldClass}
+                                    value={recipient || ''}
+                                    onChange={(e) => {
+                                        setRecipient(Number(e.target.value));
+                                        setPlan({});
+                                    }}
+                                >
                                     <option value="" />
                                     {options}
                                 </select>
@@ -232,6 +335,11 @@ export default function Treasury({
                             <input
                                 required
                                 name="amount"
+                                value={payment}
+                                onChange={(e) => {
+                                    setPayment(e.target.value);
+                                    setPlan({});
+                                }}
                                 type="number"
                                 min="0.001"
                                 step="0.001"
@@ -242,8 +350,132 @@ export default function Treasury({
                             {t('البيان', 'Description')}
                             <input required name="description" className={fieldClass} />
                         </label>
-                        <button className={primaryButton}>{t('ترحيل السند', 'Post voucher')}</button>
+                        {openItems.length > 0 && (
+                            <fieldset className="col-span-full space-y-3">
+                                <legend>
+                                    {t(
+                                        'توزيع الدفعة · راجع المبالغ قبل الترحيل',
+                                        'Allocate payment · review before posting',
+                                    )}
+                                </legend>
+                                <div className="flex flex-wrap gap-2">
+                                    {['due', 'issue'].map((mode) => (
+                                        <button
+                                            key={mode}
+                                            type="button"
+                                            className={allocation_order === mode ? primaryButton : secondaryButton}
+                                            disabled={Number(payment) <= 0}
+                                            onClick={() => suggest(mode)}
+                                        >
+                                            {mode === 'due'
+                                                ? t('الأقدم استحقاقًا', 'Oldest due first')
+                                                : t('الأقدم إصدارًا', 'Oldest issued first')}
+                                        </button>
+                                    ))}
+                                    <button type="button" className={secondaryButton} onClick={() => setPlan({})}>
+                                        {t('مسح التوزيع', 'Clear allocation')}
+                                    </button>
+                                </div>
+                                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                    {openItems.map(([id, , , due, , open]) => (
+                                        <label key={id}>
+                                            #{id} · {due} · {open}
+                                            <input
+                                                type="number"
+                                                step=".001"
+                                                min="0"
+                                                max={open}
+                                                className={fieldClass}
+                                                value={plan[id] ?? ''}
+                                                onChange={(e) => setPlan({ ...plan, [id]: e.target.value })}
+                                            />
+                                        </label>
+                                    ))}
+                                </div>
+                                <p role="status">
+                                    {t('المتبقي دون تخصيص', 'Unallocated')} · <bdi>{(remaining / 1000).toFixed(3)}</bdi>
+                                </p>
+                            </fieldset>
+                        )}
+                        <button disabled={remaining < 0 || planned.length > 100} className={primaryButton}>
+                            {t('ترحيل السند', 'Post voucher')}
+                        </button>
                     </Form>
+                )}
+                {approve && (
+                    <details className={panel}>
+                        <summary className="cursor-pointer font-semibold">
+                            {t('بحث في السندات لمطابقة كشف البنك', 'Find bank statement matches')}
+                        </summary>
+                        {independent && (
+                            <p>
+                                {t(
+                                    'تتطلب المطابقة معتمدًا غير منشئ السند.',
+                                    'A different approver must match the voucher.',
+                                )}
+                            </p>
+                        )}
+                        <div className={form}>
+                            <label>
+                                {t('الحساب البنكي', 'Bank account')}
+                                <select className={fieldClass} value={bank} onChange={(e) => setBank(e.target.value)}>
+                                    <option value="" />
+                                    {funds
+                                        .filter(([k]) => k.startsWith('bank'))
+                                        .map(([k]) => (
+                                            <option key={k} value={k}>
+                                                {fund(k)}
+                                            </option>
+                                        ))}
+                                </select>
+                            </label>
+                            <label>
+                                {t('مرجع السند', 'Voucher reference')}
+                                <input
+                                    className={fieldClass}
+                                    value={reference}
+                                    onChange={(e) => setReference(e.target.value)}
+                                />
+                            </label>
+                            <label>
+                                {t('المبلغ بإشارته', 'Signed amount')}
+                                <input
+                                    type="number"
+                                    step=".001"
+                                    className={fieldClass}
+                                    value={statement}
+                                    onChange={(e) => setStatement(e.target.value)}
+                                />
+                            </label>
+                            <label>
+                                {t('تاريخ الكشف', 'Statement date')}
+                                <input
+                                    type="date"
+                                    className={fieldClass}
+                                    value={statementDate}
+                                    onChange={(e) => setStatementDate(e.target.value)}
+                                />
+                            </label>
+                            <label>
+                                {t('هامش الأيام', 'Days either side')}
+                                <input
+                                    type="number"
+                                    min="0"
+                                    className={fieldClass}
+                                    value={windowDays}
+                                    onChange={(e) => setWindowDays(Number(e.target.value))}
+                                />
+                            </label>
+                        </div>
+                        {bank && reference && statement && !candidates.length && (
+                            <p>{t('لا توجد سندات مطابقة.', 'No matching vouchers.')}</p>
+                        )}
+                        {candidates.map((v) => (
+                            <a key={v.id} className="block underline" href={'#voucher-' + v.id}>
+                                {t('مراجعة السند', 'Review voucher')} · {v.reference} · {v.entry_date}
+                            </a>
+                        ))}
+                    </details>
                 )}
                 {vouchers
                     .filter((v) => !party || v.entity_id === party)

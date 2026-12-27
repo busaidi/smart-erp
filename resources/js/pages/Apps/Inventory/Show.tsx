@@ -30,6 +30,8 @@ import type { InventoryItem, InventoryMovement } from '../../../types/erp';
 interface Props {
     item: InventoryItem;
     movements: InventoryMovement[];
+    locations: [number, number | null, number, number][];
+    alert_available: boolean;
 }
 
 const copy = {
@@ -137,12 +139,14 @@ function stockStatus(item: InventoryItem): 'in' | 'low' | 'out' {
     return 'in';
 }
 
-export default function InventoryShow({ item, movements }: Props) {
+export default function InventoryShow({ item, movements, locations, alert_available }: Props) {
     const canMove = usePermission('inventory.update');
     const [kind, setKind] = useState('in');
     const locale = useLocale();
     const t = copy[locale];
-    const status = stockStatus(item);
+    const status = stockStatus(
+        alert_available ? { ...item, quantity: locations.reduce((sum, b) => sum + b[3], 0) } : item,
+    );
     const stockValue = Number(item.unit_cost) * item.quantity;
     const statusLabel = status === 'out' ? t.statusOut : status === 'low' ? t.statusLow : t.statusIn;
     const statusTextTone = status === 'out' ? 'text-red-600' : status === 'low' ? 'text-amber-700' : 'text-emerald-700';

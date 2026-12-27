@@ -126,9 +126,13 @@ pub fn routes(route: &mut Router) {
             .middleware(require_action("employees.approve"));
         route.post("/logout", auth::sessions::destroy);
         route.middleware(require_admin).group(|route| {
+            route.post("/warehouses/policy", crate::http::handlers::stock::warehouse_policy);
             route.get("/admin", administration::index);
             route.post("/admin/sales-policy", crate::http::handlers::sales_policy::store);
             route.post("/admin/controls", crate::http::handlers::controls::store);
+            route.get("/admin/settings/policies", crate::http::handlers::policies::index);
+            route.post("/admin/settings/policies", crate::http::handlers::policies::store);
+            route.post("/admin/settings/opening", crate::http::handlers::opening::store);
             route.put("/admin/settings", settings::update);
             route.post("/admin/settings/branches", settings::branch);
             route.post("/admin/settings/accounts", settings::mapping);
@@ -159,6 +163,12 @@ pub fn routes(route: &mut Router) {
             route.get("/inventory", inventory::index);
             route.get("/inventory/create", inventory::create);
             route.post("/inventory", inventory::store);
+            route
+                .post(
+                    "/inventory/{inventory_item}/reorder",
+                    crate::http::handlers::stock::reorder,
+                )
+                .middleware(require_action("inventory.update"));
             route.get("/inventory/{inventory_item}", inventory::show);
             route.get("/inventory/{inventory_item}/edit", inventory::edit);
             route.put("/inventory/{inventory_item}", inventory::update);
@@ -294,6 +304,10 @@ pub fn routes(route: &mut Router) {
             route.delete("/purchases/{purchase_order}", purchase_orders::destroy);
         });
         route.middleware(require_action("purchases.update")).group(|route| {
+            route.post(
+                "/purchases/{purchase_order}/expenses",
+                crate::http::handlers::stock::expenses,
+            );
             route.post("/purchases/{purchase_order}/items", purchase_order_items::store);
             route.post(
                 "/purchases/{purchase_order}/proposals",
@@ -310,6 +324,12 @@ pub fn routes(route: &mut Router) {
                 crate::http::handlers::proposals::prices::store,
             )
             .middleware(require_action("sales.approve"));
+        route
+            .post(
+                "/purchases/{purchase_order}/invoice-reviews",
+                crate::http::handlers::billing::purchases::review,
+            )
+            .middleware(require_action("purchases.approve"));
         route
             .post("/purchases/{purchase_order}/status", purchase_order_status::update)
             .middleware(require_action("purchases.approve"));

@@ -9,8 +9,17 @@ type Options = [number, string][];
 type Row = { metric: string; label?: string; amount: string; previous: string | null };
 type Props = {
     today: string;
-    filters: { from: string; to: string; warehouse: number | null; branch: number | null; party: number | null };
-    report: { prior: string; rows: Row[]; totals: Row[]; count: number };
+    filters: {
+        from: string;
+        as_of: string;
+        compare: string;
+        idle: string;
+        to: string;
+        warehouse: number | null;
+        branch: number | null;
+        party: number | null;
+    };
+    report: { prior: string; prior_end: string; estimated: boolean; rows: Row[]; totals: Row[]; count: number };
     branches: Options;
     warehouses: Options;
     parties: Options;
@@ -46,12 +55,22 @@ export default function Activity({ today, filters, report, branches, warehouses,
     const scope = options
         .map(([k, label, choices]) => `${label}: ${choices.find(([id]) => id === filters[k])?.[1] ?? all}`)
         .join(' · ');
-    const period = `${filters.from} – ${filters.to} · ${t('المقارنة من', 'Compare from')} ${report.prior} · OMR`;
+    const period = `${filters.from} – ${filters.to} · ${t('المقارنة من', 'Compare from')} ${report.prior} – ${report.prior_end} · OMR`;
     const header = [t('المؤشر', 'Metric'), t('المصدر', 'Source'), t('الحالي', 'Current'), t('السابق', 'Previous')];
     const note =
         t('الذمم المفتوحة بتاريخ', 'Open balances as of') +
         ' ' +
-        today +
+        filters.as_of +
+        (report.estimated
+            ? t(
+                  ' · تقدير يتضمن تخصيصات سابقة دون تاريخ تسجيل، وفق تاريخ سند الدفع.',
+                  ' · Estimate includes legacy allocations dated by voucher date.',
+              )
+            : '') +
+        ' · ' +
+        (filters.idle === 'sale'
+            ? t('الركود حسب المبيعات', 'Idle by sales')
+            : t('الركود حسب الحركة', 'Idle by movement')) +
         ' · ' +
         t(
             'تُستبعد السندات عند تحديد موقع، ومؤشرات المخزون عند تحديد جهة.',
@@ -95,6 +114,31 @@ export default function Activity({ today, filters, report, branches, warehouses,
                             />
                         </label>
                     ))}
+                    <label>
+                        {t('تاريخ أعمار الذمم', 'Age balances as of')}
+                        <input
+                            type="date"
+                            name="as_of"
+                            max={today}
+                            defaultValue={filters.as_of}
+                            required
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label>
+                        {t('المقارنة', 'Comparison')}
+                        <select name="compare" className={fieldClass} defaultValue={filters.compare}>
+                            <option value="previous">{t('الفترة السابقة', 'Previous period')}</option>
+                            <option value="annual">{t('الفترة نفسها من العام الماضي', 'Same period last year')}</option>
+                        </select>
+                    </label>
+                    <label>
+                        {t('الركود حسب', 'Idle by')}
+                        <select name="idle" className={fieldClass} defaultValue={filters.idle}>
+                            <option value="movement">{t('أي حركة', 'Any movement')}</option>
+                            <option value="sale">{t('المبيعات', 'Sales')}</option>
+                        </select>
+                    </label>
                     {options.map(([k, label, choices]) => (
                         <label key={k}>
                             {label}
@@ -118,7 +162,10 @@ export default function Activity({ today, filters, report, branches, warehouses,
                         </bdi>
                     </span>
                     <span>
-                        {t('المقارنة من', 'Compare from')}: <bdi dir="ltr">{report.prior}</bdi>
+                        {t('المقارنة من', 'Compare from')}:{' '}
+                        <bdi dir="ltr">
+                            {report.prior} – {report.prior_end}
+                        </bdi>
                     </span>
                     <span>OMR</span>
                 </div>
