@@ -12,7 +12,7 @@ name = "app"
 [dependencies]
 # Decode existing authenticator keys once in migration 000023.
 base32 = "0.5"
-laravel-rust = { version = "0.6", features = ["database-postgres", "redis", "sqs"] }
+laravel-rust = { version = "0.7", features = ["database-postgres", "redis", "sqs"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -46,7 +46,7 @@ Keep project skills and their supporting files under `.agents/skills/`. Link new
 - [writing-laravel-rust-apps](.agents/skills/writing-laravel-rust-apps/SKILL.md) — Locating version-matched framework docs, application structure, resource handlers, action functions, and Rust style.
 - [database-and-models](.agents/skills/database-and-models/SKILL.md) — Models, typed queries, relationships, forward-only migrations, schema builder, and factories.
 - [validation-and-input](.agents/skills/validation-and-input/SKILL.md) — Typed request bodies (`Valid<T>`), query structs (`Query<T>`), authorization hooks, and custom rules.
-- [auth-and-authorization](.agents/skills/auth-and-authorization/SKILL.md) — Session/request authentication, auth pages, `#[policy]` structs, and permission checks.
+- [auth-and-authorization](.agents/skills/auth-and-authorization/SKILL.md) — Session/request authentication, two-factor authentication, personal access tokens, password confirmation, auth pages, `#[policy]` structs, and permission checks.
 - [queues-and-workflows](.agents/skills/queues-and-workflows/SKILL.md) — Queued jobs, durable workflows, events, listeners, and scheduled tasks.
 - [ai-sdk](.agents/skills/ai-sdk/SKILL.md) — AI agents, tools, structured output, streaming chat, conversations, embeddings, media generation, classification, and AI fakes.
 - [testing-laravel-rust-apps](.agents/skills/testing-laravel-rust-apps/SKILL.md) — Writing feature tests, database/factory/seeder setup, faking subsystems, and testing jobs and scheduled code directly.
